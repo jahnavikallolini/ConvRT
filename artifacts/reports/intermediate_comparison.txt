@@ -1,0 +1,38 @@
+Synthetic-input intermediate validation (PyTorch vs ONNX Runtime CPU EP, FP32)
+stage -> onnx tensor: stem_relu=relu, stem_maxpool=max_pool2d, layer1=relu_4, layer2=relu_8, layer3=relu_12, layer4=relu_16, avgpool=mean, logits=logits
+
+input stage             max_abs   mean_abs       rmse  shape
+0     stem_relu       1.907e-06  3.242e-08  7.371e-08  [1, 64, 112, 112]
+0     stem_maxpool    1.907e-06  6.978e-08  1.370e-07  [1, 64, 56, 56]
+0     layer1          4.292e-06  2.911e-07  4.618e-07  [1, 64, 56, 56]
+0     layer2          3.017e-06  1.639e-07  3.110e-07  [1, 128, 28, 28]
+0     layer3          2.116e-06  1.076e-07  2.014e-07  [1, 256, 14, 14]
+0     layer4          1.240e-05  4.752e-07  1.028e-06  [1, 512, 7, 7]
+0     avgpool         2.742e-06  2.515e-07  4.239e-07  [1, 512, 1, 1]
+0     logits          3.338e-06  7.718e-07  9.943e-07  [1, 1000]
+1     stem_relu       2.146e-06  3.248e-08  7.380e-08  [1, 64, 112, 112]
+1     stem_maxpool    2.146e-06  6.979e-08  1.380e-07  [1, 64, 56, 56]
+1     layer1          3.725e-06  2.906e-07  4.608e-07  [1, 64, 56, 56]
+1     layer2          2.801e-06  1.638e-07  3.110e-07  [1, 128, 28, 28]
+1     layer3          2.503e-06  1.040e-07  1.972e-07  [1, 256, 14, 14]
+1     layer4          8.821e-06  4.898e-07  1.086e-06  [1, 512, 7, 7]
+1     avgpool         3.815e-06  2.771e-07  5.151e-07  [1, 512, 1, 1]
+1     logits          5.007e-06  9.951e-07  1.281e-06  [1, 1000]
+2     stem_relu       1.788e-06  3.248e-08  7.370e-08  [1, 64, 112, 112]
+2     stem_maxpool    1.788e-06  6.954e-08  1.364e-07  [1, 64, 56, 56]
+2     layer1          3.576e-06  2.899e-07  4.594e-07  [1, 64, 56, 56]
+2     layer2          3.427e-06  1.653e-07  3.134e-07  [1, 128, 28, 28]
+2     layer3          1.870e-06  1.081e-07  2.013e-07  [1, 256, 14, 14]
+2     layer4          9.537e-06  4.797e-07  1.042e-06  [1, 512, 7, 7]
+2     avgpool         1.788e-06  2.316e-07  3.795e-07  [1, 512, 1, 1]
+2     logits          3.338e-06  7.056e-07  9.008e-07  [1, 1000]
+
+worst max_abs per stage over all inputs:
+  stem_relu     2.146e-06
+  stem_maxpool  2.146e-06
+  layer1        4.292e-06
+  layer2        3.427e-06
+  layer3        2.503e-06
+  layer4        1.240e-05
+  avgpool       3.815e-06
+  logits        5.007e-06
