@@ -1,0 +1,71 @@
+model: resnet18.onnx  opset: [('ai.onnx', 18)]
+nodes: 49
+operator counts:
+  Conv                   20
+  Relu                   17
+  Add                    8
+  Gemm                   1
+  MaxPool                1
+  ReduceMean             1
+  Reshape                1
+inputs:
+  input: [1, 3, 224, 224]
+outputs:
+  logits: [1, 1000]
+initializers: 44  total stored values: 11684716
+
+findings:
+  operators outside the expected set: ['ReduceMean', 'Reshape']
+  dynamic dimensions: none
+  BatchNormalization: 0 nodes; 20/20 Conv nodes carry a bias input => BN appears folded into Conv by the exporter
+
+node list (op, inputs-that-are-not-initializers -> outputs):
+  Conv                 ['input'] -> ['getitem']
+  Relu                 ['getitem'] -> ['relu']
+  MaxPool              ['relu'] -> ['max_pool2d']
+  Conv                 ['max_pool2d'] -> ['getitem_3']
+  Relu                 ['getitem_3'] -> ['relu_1']
+  Conv                 ['relu_1'] -> ['getitem_6']
+  Add                  ['getitem_6', 'max_pool2d'] -> ['add']
+  Relu                 ['add'] -> ['relu_2']
+  Conv                 ['relu_2'] -> ['getitem_9']
+  Relu                 ['getitem_9'] -> ['relu_3']
+  Conv                 ['relu_3'] -> ['getitem_12']
+  Add                  ['getitem_12', 'relu_2'] -> ['add_1']
+  Relu                 ['add_1'] -> ['relu_4']
+  Conv                 ['relu_4'] -> ['getitem_15']
+  Relu                 ['getitem_15'] -> ['relu_5']
+  Conv                 ['relu_5'] -> ['getitem_18']
+  Conv                 ['relu_4'] -> ['getitem_21']
+  Add                  ['getitem_18', 'getitem_21'] -> ['add_2']
+  Relu                 ['add_2'] -> ['relu_6']
+  Conv                 ['relu_6'] -> ['getitem_24']
+  Relu                 ['getitem_24'] -> ['relu_7']
+  Conv                 ['relu_7'] -> ['getitem_27']
+  Add                  ['getitem_27', 'relu_6'] -> ['add_3']
+  Relu                 ['add_3'] -> ['relu_8']
+  Conv                 ['relu_8'] -> ['getitem_30']
+  Relu                 ['getitem_30'] -> ['relu_9']
+  Conv                 ['relu_9'] -> ['getitem_33']
+  Conv                 ['relu_8'] -> ['getitem_36']
+  Add                  ['getitem_33', 'getitem_36'] -> ['add_4']
+  Relu                 ['add_4'] -> ['relu_10']
+  Conv                 ['relu_10'] -> ['getitem_39']
+  Relu                 ['getitem_39'] -> ['relu_11']
+  Conv                 ['relu_11'] -> ['getitem_42']
+  Add                  ['getitem_42', 'relu_10'] -> ['add_5']
+  Relu                 ['add_5'] -> ['relu_12']
+  Conv                 ['relu_12'] -> ['getitem_45']
+  Relu                 ['getitem_45'] -> ['relu_13']
+  Conv                 ['relu_13'] -> ['getitem_48']
+  Conv                 ['relu_12'] -> ['getitem_51']
+  Add                  ['getitem_48', 'getitem_51'] -> ['add_6']
+  Relu                 ['add_6'] -> ['relu_14']
+  Conv                 ['relu_14'] -> ['getitem_54']
+  Relu                 ['getitem_54'] -> ['relu_15']
+  Conv                 ['relu_15'] -> ['getitem_57']
+  Add                  ['getitem_57', 'relu_14'] -> ['add_7']
+  Relu                 ['add_7'] -> ['relu_16']
+  ReduceMean           ['relu_16'] -> ['mean']
+  Reshape              ['mean'] -> ['view']
+  Gemm                 ['view'] -> ['logits']
