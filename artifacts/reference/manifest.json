@@ -1,0 +1,270 @@
+{
+  "dtype": "float32",
+  "layout": "NCHW",
+  "format": "numpy .npy",
+  "torch_version": "2.12.0+cpu",
+  "preprocessing": "none; inputs are standard-normal tensors (already 'normalised')",
+  "references": [
+    {
+      "index": 0,
+      "seed": 0,
+      "distribution": "randn",
+      "input": {
+        "file": "input_0.npy",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ]
+      },
+      "tensors": {
+        "stem_relu": {
+          "file": "ref_0/stem_relu.npy",
+          "shape": [
+            1,
+            64,
+            112,
+            112
+          ]
+        },
+        "stem_maxpool": {
+          "file": "ref_0/stem_maxpool.npy",
+          "shape": [
+            1,
+            64,
+            56,
+            56
+          ]
+        },
+        "layer1": {
+          "file": "ref_0/layer1.npy",
+          "shape": [
+            1,
+            64,
+            56,
+            56
+          ]
+        },
+        "layer2": {
+          "file": "ref_0/layer2.npy",
+          "shape": [
+            1,
+            128,
+            28,
+            28
+          ]
+        },
+        "layer3": {
+          "file": "ref_0/layer3.npy",
+          "shape": [
+            1,
+            256,
+            14,
+            14
+          ]
+        },
+        "layer4": {
+          "file": "ref_0/layer4.npy",
+          "shape": [
+            1,
+            512,
+            7,
+            7
+          ]
+        },
+        "avgpool": {
+          "file": "ref_0/avgpool.npy",
+          "shape": [
+            1,
+            512,
+            1,
+            1
+          ]
+        },
+        "logits": {
+          "file": "ref_0/logits.npy",
+          "shape": [
+            1,
+            1000
+          ]
+        }
+      },
+      "top1": 107
+    },
+    {
+      "index": 1,
+      "seed": 1,
+      "distribution": "randn",
+      "input": {
+        "file": "input_1.npy",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ]
+      },
+      "tensors": {
+        "stem_relu": {
+          "file": "ref_1/stem_relu.npy",
+          "shape": [
+            1,
+            64,
+            112,
+            112
+          ]
+        },
+        "stem_maxpool": {
+          "file": "ref_1/stem_maxpool.npy",
+          "shape": [
+            1,
+            64,
+            56,
+            56
+          ]
+        },
+        "layer1": {
+          "file": "ref_1/layer1.npy",
+          "shape": [
+            1,
+            64,
+            56,
+            56
+          ]
+        },
+        "layer2": {
+          "file": "ref_1/layer2.npy",
+          "shape": [
+            1,
+            128,
+            28,
+            28
+          ]
+        },
+        "layer3": {
+          "file": "ref_1/layer3.npy",
+          "shape": [
+            1,
+            256,
+            14,
+            14
+          ]
+        },
+        "layer4": {
+          "file": "ref_1/layer4.npy",
+          "shape": [
+            1,
+            512,
+            7,
+            7
+          ]
+        },
+        "avgpool": {
+          "file": "ref_1/avgpool.npy",
+          "shape": [
+            1,
+            512,
+            1,
+            1
+          ]
+        },
+        "logits": {
+          "file": "ref_1/logits.npy",
+          "shape": [
+            1,
+            1000
+          ]
+        }
+      },
+      "top1": 107
+    },
+    {
+      "index": 2,
+      "seed": 2,
+      "distribution": "randn",
+      "input": {
+        "file": "input_2.npy",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ]
+      },
+      "tensors": {
+        "stem_relu": {
+          "file": "ref_2/stem_relu.npy",
+          "shape": [
+            1,
+            64,
+            112,
+            112
+          ]
+        },
+        "stem_maxpool": {
+          "file": "ref_2/stem_maxpool.npy",
+          "shape": [
+            1,
+            64,
+            56,
+            56
+          ]
+        },
+        "layer1": {
+          "file": "ref_2/layer1.npy",
+          "shape": [
+            1,
+            64,
+            56,
+            56
+          ]
+        },
+        "layer2": {
+          "file": "ref_2/layer2.npy",
+          "shape": [
+            1,
+            128,
+            28,
+            28
+          ]
+        },
+        "layer3": {
+          "file": "ref_2/layer3.npy",
+          "shape": [
+            1,
+            256,
+            14,
+            14
+          ]
+        },
+        "layer4": {
+          "file": "ref_2/layer4.npy",
+          "shape": [
+            1,
+            512,
+            7,
+            7
+          ]
+        },
+        "avgpool": {
+          "file": "ref_2/avgpool.npy",
+          "shape": [
+            1,
+            512,
+            1,
+            1
+          ]
+        },
+        "logits": {
+          "file": "ref_2/logits.npy",
+          "shape": [
+            1,
+            1000
+          ]
+        }
+      },
+      "top1": 107
+    }
+  ]
+}
