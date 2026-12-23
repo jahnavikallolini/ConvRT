@@ -1,0 +1,13 @@
+Real-image validation, 10 images, PyTorch vs ONNX Runtime CPU EP (FP32)
+idx file                            max_abs   mean_abs       rmse  top1 torch/ort
+0   golden_retriever.jpg          5.484e-06  1.163e-06  1.485e-06  207/207
+1   zebra.jpg                     1.049e-05  2.195e-06  2.744e-06  340/340
+2   lighthouse.jpg                8.106e-06  1.320e-06  1.678e-06  437/437
+3   steam_locomotive.jpg          7.629e-06  1.488e-06  1.894e-06  820/820
+4   strawberries.jpg              7.629e-06  1.415e-06  1.796e-06  949/949
+5   giraffe.jpg                   1.049e-05  1.502e-06  1.905e-06  275/275
+6   banana.jpg                    8.583e-06  2.083e-06  2.548e-06  954/954
+7   bicycles.jpg                  6.199e-06  1.419e-06  1.803e-06  489/489
+8   espresso_cup.jpg              1.335e-05  2.283e-06  2.930e-06  967/967
+9   mount_fuji.jpg                1.049e-05  1.613e-06  2.040e-06  980/980
+worst max_abs: 1.335e-05

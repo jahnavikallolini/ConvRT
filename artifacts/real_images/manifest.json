@@ -1,0 +1,220 @@
+{
+  "dtype": "float32",
+  "layout": "NCHW",
+  "shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "preprocessing": {
+    "convert": "RGB",
+    "resize": "256 (shorter side), bilinear, antialias=True",
+    "center_crop": 224,
+    "scale": "ToTensor: uint8/255",
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "torch_version": "2.12.0+cpu",
+  "torchvision_version": "0.27.0+cpu",
+  "images": [
+    {
+      "index": 0,
+      "filename": "golden_retriever.jpg",
+      "sha256": "ccebfa935a022606a7fe563d9333eeb79c0d86ad727ace54dd34ea84defab234",
+      "original_size_wh": [
+        1280,
+        960
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Callie_the_golden_retriever_puppy.jpg",
+      "author": "MichaelMcPhee",
+      "license": "CC BY 3.0",
+      "input": "input_00.npy",
+      "torch_logits": "logits_00.npy",
+      "torch_top1": 207,
+      "ort_top1": 207,
+      "max_abs": 5.4836273193359375e-06,
+      "mean_abs": 1.1630556546151638e-06,
+      "rmse": 1.4854069685521588e-06
+    },
+    {
+      "index": 1,
+      "filename": "zebra.jpg",
+      "sha256": "7429d2e27dfc3e35f86e06214974e1b2d93fe5e53407927e86e55629561fbda6",
+      "original_size_wh": [
+        1280,
+        720
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Masai_Mara_Zebra.jpg",
+      "author": "HasselbladWhisperer",
+      "license": "CC0",
+      "input": "input_01.npy",
+      "torch_logits": "logits_01.npy",
+      "torch_top1": 340,
+      "ort_top1": 340,
+      "max_abs": 1.049041748046875e-05,
+      "mean_abs": 2.194841392338276e-06,
+      "rmse": 2.7442015585653893e-06
+    },
+    {
+      "index": 2,
+      "filename": "lighthouse.jpg",
+      "sha256": "5b0bade9ae6766b97a84e79d2f2789a6ee6f6ae27f5b06bf26adcd60c8a8eeab",
+      "original_size_wh": [
+        1280,
+        1513
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Der_Leuchtturm_von_Tr%C3%A9zien_im_August_2025_01.jpg",
+      "author": "JensKunstfreund",
+      "license": "CC BY 4.0",
+      "input": "input_02.npy",
+      "torch_logits": "logits_02.npy",
+      "torch_top1": 437,
+      "ort_top1": 437,
+      "max_abs": 8.106231689453125e-06,
+      "mean_abs": 1.319949747994542e-06,
+      "rmse": 1.677973650717208e-06
+    },
+    {
+      "index": 3,
+      "filename": "steam_locomotive.jpg",
+      "sha256": "96f7c83b1dd65a5a148466c25fce5620e3a8b827001a765be61d06d9908282e0",
+      "original_size_wh": [
+        1280,
+        853
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Krauss_2-4-0_steam_locomotive_at_Thachalom_Railway_Museum.jpg",
+      "author": "Warikowit",
+      "license": "CC BY 4.0",
+      "input": "input_03.npy",
+      "torch_logits": "logits_03.npy",
+      "torch_top1": 820,
+      "ort_top1": 820,
+      "max_abs": 7.62939453125e-06,
+      "mean_abs": 1.4877887442708015e-06,
+      "rmse": 1.8941837285525465e-06
+    },
+    {
+      "index": 4,
+      "filename": "strawberries.jpg",
+      "sha256": "dd885f58435d819415624d916bd82a7727f469ad20c92d7a884ce372b2357391",
+      "original_size_wh": [
+        1280,
+        850
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:A_Bowl_Of_Strawberries_(63753985).jpeg",
+      "author": "Sergei Gatitulin",
+      "license": "CC BY 3.0",
+      "input": "input_04.npy",
+      "torch_logits": "logits_04.npy",
+      "torch_top1": 949,
+      "ort_top1": 949,
+      "max_abs": 7.62939453125e-06,
+      "mean_abs": 1.4152233488857746e-06,
+      "rmse": 1.7964099019568265e-06
+    },
+    {
+      "index": 5,
+      "filename": "giraffe.jpg",
+      "sha256": "613c8657e2289ebb37713c7adb78e77d4ccd53f4eae9b475158b7b173ea817af",
+      "original_size_wh": [
+        1105,
+        900
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Giraffa_giraffa_angolensis_247334327.jpg",
+      "author": "George Baker",
+      "license": "CC BY 4.0",
+      "input": "input_05.npy",
+      "torch_logits": "logits_05.npy",
+      "torch_top1": 275,
+      "ort_top1": 275,
+      "max_abs": 1.049041748046875e-05,
+      "mean_abs": 1.5016188845038415e-06,
+      "rmse": 1.9051809257405107e-06
+    },
+    {
+      "index": 6,
+      "filename": "banana.jpg",
+      "sha256": "daee062c1f9dc860a402e543d0d42f5de132093628b273fa901f52d4c6fac3a1",
+      "original_size_wh": [
+        1280,
+        960
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Banana_-_Q503.jpg",
+      "author": "Sandra Fauconnier",
+      "license": "CC0",
+      "input": "input_06.npy",
+      "torch_logits": "logits_06.npy",
+      "torch_top1": 954,
+      "ort_top1": 954,
+      "max_abs": 8.58306884765625e-06,
+      "mean_abs": 2.08282470703125e-06,
+      "rmse": 2.5481275357401813e-06
+    },
+    {
+      "index": 7,
+      "filename": "bicycles.jpg",
+      "sha256": "9b59cf84fdbf2e26c5342c0ce90d91c8c6e00227bdeb360b6576dc71e9ec1353",
+      "original_size_wh": [
+        1280,
+        850
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Bikes_(206845431).jpeg",
+      "author": "Miko\u0142aj Wo\u015bko",
+      "license": "CC BY 3.0",
+      "input": "input_07.npy",
+      "torch_logits": "logits_07.npy",
+      "torch_top1": 489,
+      "ort_top1": 489,
+      "max_abs": 6.198883056640625e-06,
+      "mean_abs": 1.4186715707182885e-06,
+      "rmse": 1.8033840193602714e-06
+    },
+    {
+      "index": 8,
+      "filename": "espresso_cup.jpg",
+      "sha256": "dbcd4d5a7cd284ecf980560337f223b6dd5203d7e94fd6e05bab82c8fccb9476",
+      "original_size_wh": [
+        1280,
+        853
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Coffee_cup_in_hands_at_a_cafe_during_a_morning_break_with_a_focus_on_espresso_served_on_a_small_plate.jpg",
+      "author": "Shixart1985",
+      "license": "CC BY 2.0",
+      "input": "input_08.npy",
+      "torch_logits": "logits_08.npy",
+      "torch_top1": 967,
+      "ort_top1": 967,
+      "max_abs": 1.33514404296875e-05,
+      "mean_abs": 2.2825626656413077e-06,
+      "rmse": 2.9298263445344187e-06
+    },
+    {
+      "index": 9,
+      "filename": "mount_fuji.jpg",
+      "sha256": "1284a66aba0712b6eca02e6c296a26c63382bb5a3a9ea69e104483bad0bfa56e",
+      "original_size_wh": [
+        1280,
+        881
+      ],
+      "source_url": "https://commons.wikimedia.org/wiki/File:Fuji,_assorted_-_FujiAssorted6854.jpg",
+      "author": "lumoplank",
+      "license": "CC0",
+      "input": "input_09.npy",
+      "torch_logits": "logits_09.npy",
+      "torch_top1": 980,
+      "ort_top1": 980,
+      "max_abs": 1.049041748046875e-05,
+      "mean_abs": 1.6125384718179703e-06,
+      "rmse": 2.0395615317988883e-06
+    }
+  ]
+}

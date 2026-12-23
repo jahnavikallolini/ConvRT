@@ -32,6 +32,9 @@ def main():
     ap.add_argument("--out-dir", type=Path, default=ROOT / "artifacts" / "real_images")
     ap.add_argument("--report", type=Path, default=REPORT_DIR / "real_image_comparison.txt")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--check", action="store_true",
+                    help="write nothing; recompute tensors/logits and require bit-identical match "
+                         "with the saved artifacts and manifest")
     args = ap.parse_args()
 
     src = args.image_dir / "SOURCES.csv"
@@ -42,13 +45,21 @@ def main():
     if len(rows) != REQUIRED:
         fail(f"SOURCES.csv lists {len(rows)} images; exactly {REQUIRED} required")
     for r in rows:
-        if not all((r.get(k) or "").strip() for k in ("filename", "source_url", "author", "license")):
+        if not all((r.get(k) or "").strip() for k in ("filename", "source_url", "author", "license", "sha256")):
             fail(f"incomplete provenance row: {r}")
-        require_file(args.image_dir / r["filename"], "listed in SOURCES.csv")
+        require_file(args.image_dir / r["filename"], "listed in SOURCES.csv (python python/fetch_images.py)")
+        actual = hashlib.sha256((args.image_dir / r["filename"]).read_bytes()).hexdigest()
+        if actual != r["sha256"].strip():
+            fail(f"{r['filename']}: sha256 {actual} != pinned {r['sha256']} in SOURCES.csv")
     require_file(ONNX_PATH, "run python/export_resnet18.py first")
     out_files = [args.out_dir / "manifest.json"]
-    guard_overwrite(out_files, args.force)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+    if args.check:
+        require_file(out_files[0], "nothing to check; run validate_images.py first")
+        saved = json.loads(out_files[0].read_text())
+        bad = 0
+    else:
+        guard_overwrite(out_files, args.force)
+        args.out_dir.mkdir(parents=True, exist_ok=True)
 
     torch.set_num_threads(1)
     model = torchvision.models.resnet18(weights=torchvision.models.ResNet18_Weights.DEFAULT).eval()
@@ -68,8 +79,15 @@ def main():
         with torch.no_grad():
             ref = model(x).numpy()
         got = sess.run(None, {"input": x.numpy()})[0]
-        np.save(args.out_dir / f"input_{i:02d}.npy", x.numpy())
-        np.save(args.out_dir / f"logits_{i:02d}.npy", ref)
+        if args.check:
+            same_in = np.array_equal(np.load(args.out_dir / f"input_{i:02d}.npy"), x.numpy())
+            same_ref = np.array_equal(np.load(args.out_dir / f"logits_{i:02d}.npy"), ref)
+            same_hash = saved["images"][i]["sha256"] == r["sha256"].strip()
+            print(f"check {r['filename']}: input_identical={same_in} torch_logits_identical={same_ref} manifest_hash_match={same_hash}")
+            bad += not (same_in and same_ref and same_hash)
+        else:
+            np.save(args.out_dir / f"input_{i:02d}.npy", x.numpy())
+            np.save(args.out_dir / f"logits_{i:02d}.npy", ref)
         d = got.astype(np.float64) - ref.astype(np.float64)
         mx, mean, rmse = float(np.abs(d).max()), float(np.abs(d).mean()), float(np.sqrt((d ** 2).mean()))
         worst = max(worst, mx)
@@ -82,6 +100,9 @@ def main():
                         "max_abs": mx, "mean_abs": mean, "rmse": rmse})
         lines.append(f"{i:<4}{r['filename'][:27]:<28}{mx:>11.3e}{mean:>11.3e}{rmse:>11.3e}  {t1}/{o1}")
     lines.append(f"worst max_abs: {worst:.3e}")
+    if args.check:
+        print("CHECK", "FAILED" if bad else "PASSED", f"({REQUIRED - bad}/{REQUIRED} images reproduce saved artifacts)")
+        raise SystemExit(1 if bad else 0)
     manifest = {"dtype": "float32", "layout": "NCHW", "shape": [1, 3, 224, 224],
                 "preprocessing": {"convert": "RGB", "resize": "256 (shorter side), bilinear, antialias=True",
                                   "center_crop": 224, "scale": "ToTensor: uint8/255", "mean": MEAN, "std": STD},

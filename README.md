@@ -72,18 +72,56 @@ Measured worst max-abs error over the 3 seeded N(0,1) inputs (PyTorch vs ORT CPU
 Mean abs error is 3e-8 to 1e-6 and RMSE 7e-8 to 1.3e-6 per stage (full table in the report).
 These are consistent with FP32 rounding/reordering differences; nothing anomalous was found.
 
-### B. Real-image validation (workflow implemented; NOT yet run on real images)
-The repo contains no images and none are downloaded automatically. Supply 10
-images in `images/` with a fully filled `images/SOURCES.csv`
-(`filename,source_url,author,license`); see `images/README.md`. Then run
-`python python/validate_images.py`.
+### B. Real-image validation (completed, 10 images)
+Images come from Wikimedia Commons (CC0 / CC BY only). `images/SOURCES.csv` (tracked)
+pins, per image: source URL, author, licence and the **sha256 of the stored file**; the
+same values are copied into `artifacts/real_images/manifest.json`. The `.jpg` files are
+git-ignored and are recreated and verified with:
 
-Preprocessing: RGB -> Resize 256 (shorter side, bilinear, antialias) -> CenterCrop 224
--> /255 -> Normalize mean [0.485,0.456,0.406], std [0.229,0.224,0.225]; FP32 NCHW.
-Outputs: `artifacts/real_images/input_XX.npy`, `logits_XX.npy` (PyTorch),
-`manifest.json` (file names, SHA-256, source, author, licence, preprocessing, per-image
-errors) and `artifacts/reports/real_image_comparison.txt`.
+    python python/fetch_images.py                # downloads missing files, verifies each against its pinned sha256
+    python python/validate_images.py             # first run; add --force to overwrite existing outputs
+    python python/validate_images.py --check     # writes nothing; recomputes and requires bit-identical tensors/logits
 
-The script itself was exercised only with 10 procedurally generated noise images in a
-scratch directory (mechanics check; not real-image evidence, nothing saved in the repo).
-No real-image numerical results exist yet.
+`fetch_images.py` never replaces an existing file whose hash differs from the pin (it
+errors; `--replace` overrides), deletes nothing, and refuses a download whose hash
+differs. `validate_images.py` also refuses to run if any image disagrees with its pin.
+(`fetch_images.py --pin` is for maintainers adding new images.)
+
+**Fresh clone:** `conda activate convrt`, then `python python/fetch_images.py` and
+`python python/validate_images.py --check`. The model, synthetic references and real-image
+tensors are tracked, so `export_resnet18.py`/`generate_references.py` need not be rerun
+(they would refuse to overwrite without `--force`).
+
+Preprocessing (torchvision standard): RGB -> Resize 256 on the **shorter side**
+(bilinear, antialias, aspect ratio kept; not a 256x256 squash) -> CenterCrop 224 -> /255
+-> Normalize mean [0.485,0.456,0.406], std [0.229,0.224,0.225]; FP32 NCHW. The saved
+`input_XX.npy` tensor is fed to both PyTorch and ONNX Runtime.
+Outputs: `artifacts/real_images/{input_XX,logits_XX}.npy`, `manifest.json`,
+`artifacts/reports/real_image_comparison.txt`.
+
+Measured (PyTorch vs ORT CPU, production model, final logits):
+
+| image | max abs | mean abs | RMSE | top-1 torch/ORT |
+|---|---|---|---|---|
+| golden_retriever | 5.5e-6 | 1.2e-6 | 1.5e-6 | 207/207 |
+| zebra | 1.05e-5 | 2.2e-6 | 2.7e-6 | 340/340 |
+| lighthouse | 8.1e-6 | 1.3e-6 | 1.7e-6 | 437/437 |
+| steam_locomotive | 7.6e-6 | 1.5e-6 | 1.9e-6 | 820/820 |
+| strawberries | 7.6e-6 | 1.4e-6 | 1.8e-6 | 949/949 |
+| giraffe | 1.05e-5 | 1.5e-6 | 1.9e-6 | 275/275 |
+| banana | 8.6e-6 | 2.1e-6 | 2.5e-6 | 954/954 |
+| bicycles | 6.2e-6 | 1.4e-6 | 1.8e-6 | 489/489 |
+| espresso_cup | 1.34e-5 | 2.3e-6 | 2.9e-6 | 967/967 |
+| mount_fuji | 1.05e-5 | 1.6e-6 | 2.0e-6 | 980/980 |
+
+Aggregate: max abs 1.34e-5, mean of per-image MAE 1.6e-6, pooled RMSE 2.1e-6; top-1
+agreement 10/10 (target ~1e-4 met). A rerun with `--force` reproduced bit-identical `.npy` files.
+
+Limitations: 10 images is a small sample. The comparison measures PyTorch-vs-ONNX
+agreement, not accuracy: ResNet-18 itself labelled the giraffe photo "African hunting
+dog" and the bicycles photo "chainlink fence" (both frames are cluttered); that does not
+affect the equivalence result. Stored images are Commons renderings at most 1280 px wide,
+not originals. Per-stage comparison on real images was not run (stage comparison uses synthetic inputs).
+
+### Attribution
+See `images/README.md`.
