@@ -1,0 +1,28 @@
+# CMake / build output
+build/
+build_check/
+out/
+.vs/
+CMakeUserPresets.json
+
+# C++ generated files
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local editor settings
+.vscode/
+
+# Local real-image validation inputs
+images/*
+!images/README.md
+!images/SOURCES.csv
