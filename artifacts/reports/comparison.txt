@@ -1,0 +1,7 @@
+onnxruntime 1.32.0, providers=['CPUExecutionProvider']
+comparison: PyTorch logits vs ONNX Runtime logits
+input 0 (seed 0): max_abs=3.338e-06 mean_abs=7.718e-07 rmse=9.943e-07 max_rel=2.612e-05 (over 971 elems) top1_match=True
+input 1 (seed 1): max_abs=5.007e-06 mean_abs=9.951e-07 rmse=1.281e-06 max_rel=3.904e-05 (over 967 elems) top1_match=True
+input 2 (seed 2): max_abs=3.338e-06 mean_abs=7.056e-07 rmse=9.008e-07 max_rel=4.045e-05 (over 966 elems) top1_match=True
+worst max_abs over all inputs: 5.007e-06  (target ~1e-4: met)
+note: only final logits are compared; intermediates exist only on the PyTorch side.
