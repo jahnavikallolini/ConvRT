@@ -125,3 +125,19 @@ not originals. Per-stage comparison on real images was not run (stage comparison
 
 ### Attribution
 See `images/README.md`.
+
+## Phase 2.2: ONNX -> `.cvrt` converter (Python)
+
+Format spec: `docs/CVRT_FORMAT.md` (authoritative). From the repo root in the `convrt` env:
+
+    python python/convert_to_cvrt.py                    # artifacts/model/resnet18.onnx -> artifacts/model/resnet18.cvrt
+    python python/convert_to_cvrt.py --onnx IN.onnx --out OUT.cvrt [--force]
+    python python/validate_cvrt.py artifacts/model/resnet18.cvrt --source-onnx artifacts/model/resnet18.onnx [--canonical]
+    python -m unittest discover -s tests/python -v      # ~1 min, 83 tests: determinism, integrity, corruption/rejection cases
+
+The converter refuses to write over its own source ONNX, reports malformed input as a clear error (no traceback), and validates the ONNX graph (checker + exact ResNet-18 structure), refuses to overwrite
+an existing output without `--force`, and re-validates the written bytes with `validate_cvrt.py`
+(an independent parser of the binary; generic mode = what a loader must accept, `--canonical` = exactly what the converter writes, e.g. weight tiling and section order; header, directory, bounds, alignment, zero padding, CRC-32,
+source SHA-256, tensor/node references, shape rules and the mandatory ResNet-18 structure check).
+Output is deterministic: identical ONNX bytes give byte-identical files for any output path or
+working directory. The generated `.cvrt` (46,751,872 bytes) is a build artifact and is not committed by default.

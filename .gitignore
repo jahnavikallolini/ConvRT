@@ -26,3 +26,6 @@ venv/
 images/*
 !images/README.md
 !images/SOURCES.csv
+
+# Generated ConvRT model binaries
+artifacts/model/*.cvrt
