@@ -39,16 +39,17 @@ struct Backend {
 int main(int argc, char** argv) {
     std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
     int rounds = 30, warmup = 2;
-    bool phase8_only = false;
+    bool phase8_only = false, phase9 = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) model_path = argv[++i];
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
         else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--phase9") phase9 = true;  // Phase 9: AVX2 and Blocked, each with the reference and the optimised im2col
         else if (a == "--phase8") phase8_only = true;  // only rowaxpy, blocked, packed and the avx2 backends
         else {
-            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8] [--output report.json]\n");
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9] [--output report.json]\n");
             return 2;
         }
     }
@@ -63,14 +64,23 @@ int main(int argc, char** argv) {
     const std::string sha = cb::sha256_file_hex(model_path, file_size);
 
     std::vector<std::unique_ptr<Backend>> backends;
-    auto add = [&](const char* name, cr::GemmBackend g, cr::GemmTiles t) {
+    auto add = [&](const char* name, cr::GemmBackend g, cr::GemmTiles t, cr::Im2ColKernel k = cr::Im2ColKernel::Reference) {
         auto b = std::make_unique<Backend>();
         b->name = name;
         b->options.conv = cr::ConvBackend::Im2Col;
         b->options.gemm = g;
         b->options.tiles = t;
+        b->options.im2col = k;
         backends.push_back(std::move(b));
     };
+    if (phase9) {  // index 0 is the baseline of every paired ratio: the Phase 8 AVX2 backend with the Phase 6 im2col
+        if (!cr::avx2_supported()) { std::fprintf(stderr, "--phase9 needs AVX2\n"); return 1; }
+        add("phase8 avx2 + reference im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{});
+        add("phase9 avx2 + optimised im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, cr::Im2ColKernel::Optimised);
+        add("phase7 blocked + reference im2col", cr::GemmBackend::Blocked, cr::GemmTiles{});
+        add("phase9 blocked + optimised im2col", cr::GemmBackend::Blocked, cr::GemmTiles{}, cr::Im2ColKernel::Optimised);
+    }
+    if (!phase9) {
     add("phase6 reference (rowaxpy)", cr::GemmBackend::RowAxpy, cr::GemmTiles{});
     add("blocked 3,128,512,16", cr::GemmBackend::Blocked, cr::GemmTiles{});
     add("packed  3,128,512,16", cr::GemmBackend::PackedBlocked, cr::GemmTiles{});
@@ -83,6 +93,7 @@ int main(int argc, char** argv) {
         add("avx2 6,128,512,16", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{6, 128, 512, 16});
     } else {
         std::printf("AVX2 not supported on this machine: the avx2 backends are not measured\n");
+    }
     }
 
     for (auto& b : backends) {
@@ -116,6 +127,7 @@ int main(int argc, char** argv) {
         for (auto& b : backends) if (!run_once(*b, nullptr)) return 1;
 
     const std::size_t nb = backends.size();
+    const std::size_t alt = phase9 ? 2 : 1;  // second baseline: Phase 7 blocked (with the reference im2col in --phase9)
     for (int r = 0; r < rounds; ++r) {
         for (std::size_t k = 0; k < nb; ++k) {  // rotate the starting backend so no backend always follows the same one
             Backend& b = *backends[(static_cast<std::size_t>(r) + k) % nb];
@@ -146,6 +158,8 @@ int main(int argc, char** argv) {
     j.field("rounds", rounds);
     j.field("warmup_passes", warmup);
     j.field("output_checksum_fnv1a64", backends[0]->checksum);
+    j.field("mode", phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
+    j.field("second_baseline", backends[alt]->name);
     j.field("note", "each round runs every backend once in rotating order; speedup = median over rounds of reference_ms/backend_ms for the same round");
     j.key("backends");
     j.begin_array();
@@ -162,6 +176,7 @@ int main(int argc, char** argv) {
         j.field("name", b->name);
         j.field("gemm_backend", std::string(cr::to_string(b->options.gemm)));
         j.field("conv_backend", "im2col");
+        j.field("im2col_kernel", std::string(cr::to_string(b->options.im2col)));
         j.field("tile_bm", b->options.tiles.bm);
         j.field("tile_bn", b->options.tiles.bn);
         j.field("tile_bk", b->options.tiles.bk);
@@ -176,7 +191,7 @@ int main(int argc, char** argv) {
         j.field("stddev_ms", s.stddev);
         j.field("paired_speedup_median", med);
         std::vector<double> vs_blocked;
-        for (int r = 0; r < rounds; ++r) vs_blocked.push_back(backends[1]->ms[static_cast<std::size_t>(r)] / b->ms[static_cast<std::size_t>(r)]);
+        for (int r = 0; r < rounds; ++r) vs_blocked.push_back(backends[alt]->ms[static_cast<std::size_t>(r)] / b->ms[static_cast<std::size_t>(r)]);
         std::sort(vs_blocked.begin(), vs_blocked.end());
         const double med_vb = vs_blocked.size() % 2 ? vs_blocked[vs_blocked.size() / 2] : 0.5 * (vs_blocked[vs_blocked.size() / 2 - 1] + vs_blocked[vs_blocked.size() / 2]);
         std::printf("%-34s   vs Phase 7 blocked, paired median %.3fx  [%.3f .. %.3f]\n", "", med_vb, vs_blocked.front(), vs_blocked.back());

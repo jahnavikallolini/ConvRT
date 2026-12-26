@@ -14,6 +14,7 @@
 #include "platform/env_probe.h"
 #include "runtime/cpu_features.h"
 #include "runtime/executor.h"
+#include "runtime/model_bridge.h"
 
 #ifndef CONVRT_BUILD_TYPE
 #define CONVRT_BUILD_TYPE "unknown"
@@ -74,6 +75,54 @@ std::string fmt_ms(double ms) {
     std::snprintf(b, sizeof b, "%.3f ms (%.0f us)", ms, ms * 1000.0);
     return b;
 }
+// Cost of one steady_clock::now() call: mean difference of back-to-back reads (includes the call itself).
+double clock_call_ns() {
+    constexpr int N = 2000000;
+    const auto t0 = Clock::now();
+    auto last = t0;
+    for (int i = 0; i < N; ++i) last = Clock::now();
+    return std::chrono::duration<double, std::nano>(last - t0).count() / N;
+}
+
+// Nominal traffic of one node, computed from the declared shapes only: every tensor is counted once (bytes that must cross
+// the memory system at least once; cache re-reads inside a kernel are not counted). For Conv, im2col writes the K*P matrix
+// (exact) and the GEMM reads it plus the weights and writes the output.
+struct NodeCost {
+    std::uint64_t elements_out = 0;
+    std::uint64_t read = 0, written = 0;                    // whole node
+    std::uint64_t im2col_read = 0, im2col_written = 0;      // Conv only
+    std::uint64_t gemm_read = 0, gemm_written = 0;          // Conv only
+};
+std::uint64_t count_of(const cr::Shape& s) { std::uint64_t n = 0; cr::element_count(s, n); return n; }
+NodeCost cost_of(const cm::Model& m, const cm::NodeInfo& nd) {
+    NodeCost c;
+    auto sh = [&](cm::u32 id) { return cr::shape_of_tensor(m.tensors()[id]); };
+    const std::uint64_t out = count_of(sh(nd.output)) * 4;
+    c.elements_out = count_of(sh(nd.output));
+    switch (nd.op) {
+        case cm::OpType::Relu: c.read = count_of(sh(nd.inputs[0])) * 4; c.written = out; break;
+        case cm::OpType::Add: c.read = (count_of(sh(nd.inputs[0])) + count_of(sh(nd.inputs[1]))) * 4; c.written = out; break;
+        case cm::OpType::MaxPool:
+        case cm::OpType::ReduceMean: c.read = count_of(sh(nd.inputs[0])) * 4; c.written = out; break;
+        case cm::OpType::Reshape: c.read = c.written = 0; c.elements_out = 0; break;  // a view: no data moves
+        case cm::OpType::Gemm: c.read = (count_of(sh(nd.inputs[0])) + count_of(sh(nd.inputs[1])) + count_of(sh(nd.inputs[2]))) * 4; c.written = out; break;
+        case cm::OpType::Conv: {
+            const std::uint64_t in = count_of(sh(nd.inputs[0])) * 4, w = count_of(sh(nd.inputs[1])) * 4, b = count_of(sh(nd.inputs[2])) * 4;
+            const cr::Shape ws = sh(nd.inputs[1]), ys = sh(nd.output);
+            const std::uint64_t K = count_of(ws) / ws.dims[0], P = std::uint64_t{ys.dims[2]} * ys.dims[3];
+            c.im2col_read = in;                 // unique input bytes (gather reads each element up to kh*kw times, mostly from cache)
+            c.im2col_written = K * P * 4;       // exact size of the matrix
+            c.gemm_read = K * P * 4 + w + b;
+            c.gemm_written = out;
+            c.read = in + w + b;
+            c.written = out + c.im2col_written;
+            break;
+        }
+        default: break;
+    }
+    return c;
+}
+
 double mib(std::uint64_t b) { return static_cast<double>(b) / (1024.0 * 1024.0); }
 
 }  // namespace
@@ -110,8 +159,9 @@ int main(int argc, char** argv) {
     cr::ExecutorOptions opts;
     opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cr::ConvBackend::Direct;
     opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cfg.gemm_backend == "avx2" ? cr::GemmBackend::Avx2Blocked : cr::GemmBackend::RowAxpy;
+    opts.im2col = cfg.im2col_kernel == "optimised" ? cr::Im2ColKernel::Optimised : cr::Im2ColKernel::Reference;
     if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
-    std::printf("conv backend: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.gemm_backend.c_str());
+    std::printf("conv backend: %s | im2col kernel: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.im2col_kernel.c_str(), cfg.gemm_backend.c_str());
     if (opts.gemm != cr::GemmBackend::RowAxpy) std::printf(" (tiles bm=%u bn=%u bk=%u nr=%u)", opts.tiles.bm, opts.tiles.bn, opts.tiles.bk, opts.tiles.nr);
     std::printf("\n");
     std::printf("config: warmup %u, iterations %u, repetitions %u, profile iterations %u, seed %llu\n\n", cfg.warmup, cfg.iterations, cfg.repetitions,
@@ -124,7 +174,8 @@ int main(int argc, char** argv) {
     std::size_t argmax = 0;
     bool consistent = true, finite = true;
     std::vector<std::uint64_t> last_profile;
-    std::unique_ptr<cb::ProfileAccumulator> profile;
+    std::unique_ptr<cb::ProfileAccumulator> profile, profile_im2col, profile_gemm;
+    std::vector<NodeCost> node_costs;
     std::uint64_t input_bytes = input.size() * sizeof(float), output_bytes = 0;
 
     // One timed run; the checksum is computed afterwards, outside the timed region, and consumed.
@@ -181,6 +232,9 @@ int main(int argc, char** argv) {
                 node_outputs.push_back(nd.output);
             }
             profile = std::make_unique<cb::ProfileAccumulator>(op_names.size());
+            profile_im2col = std::make_unique<cb::ProfileAccumulator>(op_names.size());
+            profile_gemm = std::make_unique<cb::ProfileAccumulator>(op_names.size());
+            for (const cm::NodeInfo& nd : loaded.model->nodes()) node_costs.push_back(cost_of(*loaded.model, nd));
         }
 
         if (!timed_run(ex, rep.first_ms)) return 1;
@@ -205,6 +259,7 @@ int main(int argc, char** argv) {
                 if (!timed_run(ex, ms)) return 1;
                 rep.profiled_ms.push_back(ms);
                 if (!profile->add(ex.node_nanoseconds())) return fail("profile size mismatch");
+                if (!profile_im2col->add(ex.node_im2col_nanoseconds()) || !profile_gemm->add(ex.node_gemm_nanoseconds())) return fail("profile size mismatch");
             }
             ex.enable_profiling(false);
         }
@@ -266,6 +321,20 @@ int main(int argc, char** argv) {
     const std::uint64_t wbytes = reps[0].weights_bytes, sbytes = reps[0].storage_bytes, wsbytes = reps[0].workspace_bytes, pbytes = reps[0].packed_bytes;
     std::printf("memory (owned, exact): weights %.2f MiB + intermediates %.2f MiB + im2col workspace %.2f MiB + packed weights %.2f MiB = %.2f MiB; input %llu B, output %llu B\n", mib(wbytes), mib(sbytes), mib(wsbytes), mib(pbytes), mib(wbytes + sbytes + wsbytes + pbytes),
                 static_cast<unsigned long long>(input_bytes), static_cast<unsigned long long>(output_bytes));
+    const double clk_ns = clock_call_ns();
+    double im2col_total_ns = 0, gemm_total_ns = 0, conv_total_ns = 0;
+    if (have_profile) {
+        for (std::size_t i = 0; i < op_names.size(); ++i) {
+            im2col_total_ns += profile_im2col->mean_ns(i);
+            gemm_total_ns += profile_gemm->mean_ns(i);
+            if (op_names[i] == "Conv") conv_total_ns += profile->mean_ns(i);
+        }
+        const double node_sum_ms = profile->total_mean_ns() / 1e6;
+        std::printf("\nconvolution breakdown (profiled runs): Conv total %.3f ms = im2col %.3f ms + GEMM(incl. bias) %.3f ms + %.3f ms other (loop, clock reads, call overhead)\n",
+                    conv_total_ns / 1e6, im2col_total_ns / 1e6, gemm_total_ns / 1e6, (conv_total_ns - im2col_total_ns - gemm_total_ns) / 1e6);
+        std::printf("accounting: profiled run wall %.3f ms, sum of node times %.3f ms, unattributed %.3f ms (executor loop + view reset + %zu x 2 clock reads, one clock call = %.1f ns)\n",
+                    profiled_s.mean, node_sum_ms, profiled_s.mean - node_sum_ms, op_names.size(), clk_ns);
+    }
     if (have_profile) {
         std::printf("\nper-operator profile (mean of %zu profiled runs; profiled run mean %s vs unprofiled mean %s: instrumentation overhead, not a latency figure):\n",
                     profile->runs(), fmt_ms(profiled_s.mean).c_str(), fmt_ms(pooled_s.mean).c_str());
@@ -306,6 +375,7 @@ int main(int argc, char** argv) {
         j.field("model_path", cfg.model_path);
         j.field("conv_backend", cfg.conv_backend);
         j.field("gemm_backend", cfg.gemm_backend);
+        j.field("im2col_kernel", cfg.im2col_kernel);
         j.field("weight_packing", opts.gemm == cr::GemmBackend::PackedBlocked);
         j.key("gemm_tiles");
         if (opts.gemm == cr::GemmBackend::RowAxpy) {
@@ -406,6 +476,25 @@ int main(int argc, char** argv) {
             j.field("profiled_runs", profile->runs());
             write_stats(j, "profiled_run_ms", profiled_s);
             j.field("sum_of_node_means_ns", profile->total_mean_ns());
+        j.key("accounting");
+        j.begin_object();
+        j.field("note", "Profiled-run wall time is measured around run(); node times are measured around each node. The difference is executor loop work (resetting views, input checks, per-node dispatch) plus the clock reads themselves. Node times include roughly one clock-call latency each.");
+        j.field("profiled_run_wall_ms_mean", profiled_s.mean);
+        j.field("sum_of_node_means_ms", profile->total_mean_ns() / 1e6);
+        j.field("unattributed_ms", profiled_s.mean - profile->total_mean_ns() / 1e6);
+        j.field("unprofiled_run_ms_mean", pooled_s.mean);
+        j.field("steady_clock_call_ns", clk_ns);
+        j.field("clock_reads_per_run", op_names.size() * 2);
+        j.field("estimated_clock_cost_per_run_ms", static_cast<double>(op_names.size()) * 2.0 * clk_ns / 1e6);
+        j.end_object();
+        j.key("conv_breakdown");
+        j.begin_object();
+        j.field("note", "Measured by clock reads placed around the actual im2col and GEMM calls inside the convolution; the GEMM time includes the bias, which is added inside the GEMM slab loop. Zero for the Direct backend.");
+        j.field("conv_total_ns", conv_total_ns);
+        j.field("im2col_total_ns", im2col_total_ns);
+        j.field("gemm_including_bias_total_ns", gemm_total_ns);
+        j.field("conv_other_ns", conv_total_ns - im2col_total_ns - gemm_total_ns);
+        j.end_object();
             j.key("per_operator");
             j.begin_array();
             for (const cb::OpTotals& o : ops) {
@@ -427,6 +516,15 @@ int main(int argc, char** argv) {
                 j.field("name", node_names[i]);
                 j.field("output_tensor", node_outputs[i]);
                 j.field("mean_ns", profile->mean_ns(i));
+                j.field("im2col_mean_ns", profile_im2col->mean_ns(i));
+                j.field("gemm_mean_ns", profile_gemm->mean_ns(i));
+                j.field("output_elements", node_costs[i].elements_out);
+                j.field("nominal_bytes_read", node_costs[i].read);
+                j.field("nominal_bytes_written", node_costs[i].written);
+                j.field("im2col_nominal_bytes_read", node_costs[i].im2col_read);
+                j.field("im2col_nominal_bytes_written", node_costs[i].im2col_written);
+                j.field("gemm_nominal_bytes_read", node_costs[i].gemm_read);
+                j.field("gemm_nominal_bytes_written", node_costs[i].gemm_written);
                 j.field("min_ns", profile->min_ns(i));
                 j.field("max_ns", profile->max_ns(i));
                 j.end_object();

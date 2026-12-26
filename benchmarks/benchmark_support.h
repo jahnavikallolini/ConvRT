@@ -33,6 +33,7 @@ struct Config {
     std::uint64_t seed = 0;                // deterministic input seed
     std::string conv_backend = "direct";   // "direct" or "im2col"
     std::string gemm_backend = "rowaxpy";  // "rowaxpy" (Phase 6), "blocked" or "packed" (Phase 7; both need --conv im2col)
+    std::string im2col_kernel = "reference";  // "reference" (Phase 6) or "optimised" (Phase 9); needs --conv im2col
     bool tile_set = false;                 // --tile given; otherwise the library's default tiles are used
     std::uint32_t tile_bm = 0, tile_bn = 0, tile_bk = 0, tile_nr = 0;
     std::string output_path;               // JSON report; empty = none

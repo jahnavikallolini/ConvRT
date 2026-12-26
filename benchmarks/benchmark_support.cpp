@@ -88,7 +88,7 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile";
+                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -120,6 +120,14 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
                 return false;
             }
             c.gemm_backend = v;
+            continue;
+        }
+        if (a == "--im2col") {
+            if (v != "reference" && v != "optimised") {
+                error = "invalid value '" + v + "' for --im2col (expected reference or optimised)";
+                return false;
+            }
+            c.im2col_kernel = v;
             continue;
         }
         if (a == "--tile") {  // BM,BN,BK,NR
@@ -161,6 +169,10 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
         error = "--gemm " + c.gemm_backend + " requires --conv im2col";
         return false;
     }
+    if (c.im2col_kernel != "reference" && c.conv_backend != "im2col") {
+        error = "--im2col " + c.im2col_kernel + " requires --conv im2col";
+        return false;
+    }
     if (c.tile_set && c.gemm_backend == "rowaxpy") {
         error = "--tile requires --gemm blocked, packed or avx2";
         return false;
@@ -180,6 +192,7 @@ std::string usage() {
            "  --conv <direct|im2col>    convolution backend (default direct)\n"
            "  --gemm <rowaxpy|blocked|packed|avx2>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col; avx2 needs AVX2 hardware and nr 8 or 16)\n"
            "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
+           "  --im2col <reference|optimised>  routine that builds the im2col matrix (default reference; needs --conv im2col)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";
 }

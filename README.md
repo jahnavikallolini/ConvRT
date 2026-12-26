@@ -207,3 +207,13 @@ ratios are meaningful. Details, tile search and compiler analysis: [docs/PHASE7.
 It lives in one translation unit compiled with `/arch:AVX2` (no global flag), is guarded by a runtime CPUID/XGETBV check and returns a clean `Unsupported` error otherwise.
 Output is **bit-identical** to Phase 7. In paired, interleaved runs it is about **1.9-2.0x** faster end to end than Phase 7 Blocked with the same 3x16 tile and **2.2x** with a 6x16 tile
 (GEMM alone: 2.2-2.5x). Only that kernel is AVX2; the rest of the program is still baseline x64 code. Details, object-code inspection and caveats: [docs/PHASE8.md](docs/PHASE8.md).
+
+## Phase 9: end-to-end profiling and an optimised im2col
+
+Profiling now splits every Conv node into im2col and GEMM (`Executor::node_im2col_nanoseconds()` / `node_gemm_nanoseconds()`; off by default, no allocation in `run()`, no numeric change)
+and the benchmark JSON reports per-operator totals, per-node time, output elements and nominal bytes, plus an accounting block (profiled wall time vs sum of node times: 0.02 ms apart).
+On the AVX2 backend, Conv is about 96 % of the run (GEMM about 86 %, im2col about 10 %); MaxPool 2.6 %, ReLU 1.0 %, Add 0.5 %, the rest negligible.
+im2col was the largest non-GEMM cost, so `ExecutorOptions::im2col = Optimised` (`--im2col optimised`, plain C++, never the default) replaces its per-element padding test with row-level `memset`/`memcpy`.
+It is **bit-identical** to the reference (all 49 tensors, seeds 0-2, 10 real images) and makes im2col about **2.3x** faster, which is about **1.05-1.06x end to end** in paired, interleaved runs
+(operator speedup and end-to-end speedup are different numbers). GEMM still dominates; MaxPool is the recommended next target. The test laptop switches power states, so only paired ratios are meaningful.
+Details, accounting and limitations: [docs/PHASE9.md](docs/PHASE9.md).

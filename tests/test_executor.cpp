@@ -877,6 +877,155 @@ static void test_gemm_backends() {
     }
 }
 
+// Phase 9: the optimised im2col kernel, split-phase profiling, and their option handling
+static Executor make_executor_i(GemmBackend gemm, Im2ColKernel k, const GemmTiles& tiles) {
+    ExecutorOptions o;
+    o.conv = ConvBackend::Im2Col;
+    o.gemm = gemm;
+    o.tiles = tiles;
+    o.im2col = k;
+    Executor e;
+    const Status s = Executor::create(model(), e, o);
+    if (!s.ok()) std::printf("test bug: cannot create executor: %s\n", s.what());
+    return e;
+}
+
+static void test_im2col_kernels() {
+    CHECK(g_have_seed[0] && g_have_seed[1] && g_have_seed[2]);
+    if (!(g_have_seed[0] && g_have_seed[1] && g_have_seed[2])) return;
+    const GemmTiles dflt{};
+    const bool have_avx2 = avx2_supported();
+    struct Pair { const char* name; GemmBackend g; };
+    std::vector<Pair> pairs = {{"rowaxpy", GemmBackend::RowAxpy}, {"blocked", GemmBackend::Blocked}};
+    if (have_avx2) pairs.push_back({"avx2", GemmBackend::Avx2Blocked});
+    for (const Pair& p : pairs) {
+        Executor ref = make_executor_i(p.g, Im2ColKernel::Reference, dflt);
+        Executor opt = make_executor_i(p.g, Im2ColKernel::Optimised, dflt);
+        CHECK(ref.valid() && opt.valid() && ref.im2col_kernel() == Im2ColKernel::Reference && opt.im2col_kernel() == Im2ColKernel::Optimised);
+        CHECK(opt.workspace_bytes() == ref.workspace_bytes() && opt.storage_bytes() == ref.storage_bytes() && opt.packed_weight_bytes() == ref.packed_weight_bytes());
+        for (int sd = 0; sd < 3; ++sd) {
+            TensorView a, b;
+            EXPECT_OK(ref.run(view_of(g_seed[sd].input, input_shape()), a));
+            EXPECT_OK(opt.run(view_of(g_seed[sd].input, input_shape()), b));
+            u64 compared = 0;
+            CHECK(all_tensors_identical(ref, opt, &compared) && compared == 49);  // every intermediate tensor, not only the logits
+            CHECK(bits_equal(copy_of(a), copy_of(b)));
+            CHECK(error_of(b.data, g_seed[sd].logits).max_abs < 1e-3);
+        }
+        // repeated runs: workspace is reused and the result is stable
+        const float* ws = ExecutorInspector::workspace(opt).data();
+        TensorView b1, b2;
+        EXPECT_OK(opt.run(view_of(g_seed[0].input, input_shape()), b1));
+        const Vec first = copy_of(b1);
+        EXPECT_OK(opt.run(view_of(g_seed[1].input, input_shape()), b2));
+        EXPECT_OK(opt.run(view_of(g_seed[0].input, input_shape()), b1));
+        CHECK(bits_equal(first, copy_of(b1)) && ExecutorInspector::workspace(opt).data() == ws);
+        std::printf("  %-8s optimised im2col vs reference im2col: all 49 tensors bit-identical, seeds 0-2\n", p.name);
+    }
+#ifdef NDEBUG
+    {   // the Direct convolution (no im2col at all) agrees with the optimised path too
+        Executor direct = make_executor(ConvBackend::Direct, GemmBackend::RowAxpy, dflt);
+        Executor opt = make_executor_i(GemmBackend::Blocked, Im2ColKernel::Optimised, dflt);
+        TensorView a, b;
+        EXPECT_OK(direct.run(view_of(g_seed[0].input, input_shape()), a));
+        EXPECT_OK(opt.run(view_of(g_seed[0].input, input_shape()), b));
+        CHECK(all_tensors_identical(direct, opt) && bits_equal(copy_of(a), copy_of(b)));
+    }
+#endif
+    // real images
+    {
+#ifdef NDEBUG
+        const int n_images = 10;
+#else
+        const int n_images = 2;
+#endif
+        Executor ref = make_executor_i(GemmBackend::Blocked, Im2ColKernel::Reference, dflt);
+        Executor opt = make_executor_i(GemmBackend::Blocked, Im2ColKernel::Optimised, dflt);
+        Executor opt_avx2 = have_avx2 ? make_executor_i(GemmBackend::Avx2Blocked, Im2ColKernel::Optimised, dflt) : Executor{};
+        int agree = 0;
+        for (int i = 0; i < n_images; ++i) {
+            char idx[8];
+            std::snprintf(idx, sizeof idx, "%02d", i);
+            Case c;
+            if (!load_case(g_img_dir + "/input_" + idx + ".npy", g_img_dir + "/logits_" + idx + ".npy", c)) { CHECK(false); continue; }
+            TensorView a, b, d;
+            EXPECT_OK(ref.run(view_of(c.input, input_shape()), a));
+            EXPECT_OK(opt.run(view_of(c.input, input_shape()), b));
+            CHECK(bits_equal(copy_of(a), copy_of(b)));
+            if (have_avx2) {
+                EXPECT_OK(opt_avx2.run(view_of(c.input, input_shape()), d));
+                CHECK(bits_equal(copy_of(a), copy_of(d)));
+            }
+            agree += argmax(b.data, 1000) == argmax(c.logits.data(), 1000) && argmax(a.data, 1000) == argmax(b.data, 1000);
+        }
+        std::printf("  %d real images: optimised im2col bit-identical to reference; top-1 agreement with PyTorch %d/%d\n", n_images, agree, n_images);
+        CHECK(agree == n_images);
+    }
+    // split-phase profiling: Conv nodes get im2col and GEMM times, others none; no bit changes; the unprofiled path leaves the vectors empty
+    {
+        Executor ex = make_executor_i(GemmBackend::Blocked, Im2ColKernel::Optimised, dflt);
+        TensorView a, b;
+        EXPECT_OK(ex.run(view_of(g_seed[1].input, input_shape()), a));
+        const Vec plain = copy_of(a);
+        CHECK(ex.node_im2col_nanoseconds().empty() && ex.node_gemm_nanoseconds().empty());
+        EXPECT_OK(ex.enable_profiling(true));
+        EXPECT_OK(ex.run(view_of(g_seed[1].input, input_shape()), b));
+        CHECK(bits_equal(plain, copy_of(b)));
+        CHECK(ex.node_im2col_nanoseconds().size() == 49 && ex.node_gemm_nanoseconds().size() == 49 && ex.node_nanoseconds().size() == 49);
+        int convs = 0;
+        bool consistent = true, others_zero = true;
+        for (size_t i = 0; i < model().nodes().size(); ++i) {
+            const bool is_conv = model().nodes()[i].op == cm::OpType::Conv;
+            if (is_conv) {
+                ++convs;
+                consistent = consistent && ex.node_im2col_nanoseconds()[i] > 0 && ex.node_gemm_nanoseconds()[i] > 0 &&
+                             ex.node_im2col_nanoseconds()[i] + ex.node_gemm_nanoseconds()[i] <= ex.node_nanoseconds()[i];  // the parts sit inside the node's own time
+            } else {
+                others_zero = others_zero && ex.node_im2col_nanoseconds()[i] == 0 && ex.node_gemm_nanoseconds()[i] == 0;
+            }
+        }
+        CHECK(convs == 20 && consistent && others_zero);
+        const float* ws = ExecutorInspector::workspace(ex).data();
+        Executor moved = std::move(ex);  // the profile vectors and the kernel choice travel with the executor
+        CHECK(moved.im2col_kernel() == Im2ColKernel::Optimised && moved.node_im2col_nanoseconds().size() == 49 && ExecutorInspector::workspace(moved).data() == ws);
+        CHECK(ex.im2col_kernel() == Im2ColKernel::Reference && !ex.valid());
+        TensorView c;
+        EXPECT_OK(moved.run(view_of(g_seed[1].input, input_shape()), c));
+        CHECK(bits_equal(plain, copy_of(c)));
+        EXPECT_OK(moved.enable_profiling(false));
+        CHECK(moved.node_im2col_nanoseconds().empty());
+    }
+    // the Direct backend has no im2col: a kernel choice is refused; an unknown value too; defaults are unchanged
+    {
+        Executor target;
+        ExecutorOptions o;
+        o.conv = ConvBackend::Direct;
+        o.im2col = Im2ColKernel::Optimised;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "Im2Col");
+        o.conv = ConvBackend::Im2Col;
+        o.im2col = static_cast<Im2ColKernel>(7);
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "im2col kernel");
+        CHECK(!target.valid());
+        ExecutorOptions defaults;
+        CHECK(defaults.im2col == Im2ColKernel::Reference);
+    }
+    // unsupported hardware: the optimised im2col is plain C++ and keeps working with AVX2 simulated off; the AVX2 GEMM still refuses cleanly
+    {
+        ScopedAvx2Disable off;
+        Executor e = make_executor_i(GemmBackend::Blocked, Im2ColKernel::Optimised, dflt);
+        TensorView o;
+        CHECK(e.valid());
+        EXPECT_OK(e.run(view_of(g_seed[0].input, input_shape()), o));
+        CHECK(error_of(o.data, g_seed[0].logits).max_abs < 1e-3);
+        ExecutorOptions opt;
+        opt.conv = ConvBackend::Im2Col;
+        opt.gemm = GemmBackend::Avx2Blocked;
+        opt.im2col = Im2ColKernel::Optimised;
+        Executor target;
+        EXPECT_ERROR(Executor::create(model(), target, opt), StatusCode::Unsupported, "AVX2");
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::printf("usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>\n");
@@ -906,6 +1055,7 @@ int main(int argc, char** argv) {
         {"error propagation", test_error_paths},
         {"conv backends", test_conv_backends},
         {"gemm backends", test_gemm_backends},
+        {"im2col kernels", test_im2col_kernels},
     };
     for (const Group& g : groups) {
         ++g_groups;

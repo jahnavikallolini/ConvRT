@@ -147,6 +147,9 @@ static void test_config() {
     CHECK(!parse({"--gemm", "blocked"}, c, e) && e.find("--conv im2col") != std::string::npos);   // default conv is direct
     CHECK(parse({"--conv", "im2col", "--gemm", "avx2", "--tile", "6,128,512,16"}, c, e) && c.gemm_backend == "avx2" && c.tile_bm == 6);
     CHECK(!parse({"--gemm", "avx2"}, c, e));   // needs --conv im2col
+    CHECK(c.im2col_kernel == "reference");
+    CHECK(parse({"--conv", "im2col", "--im2col", "optimised"}, c, e) && c.im2col_kernel == "optimised");
+    CHECK(!parse({"--im2col", "optimised"}, c, e) && !parse({"--conv", "im2col", "--im2col", "turbo"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--gemm", "fast"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--tile", "3,128,512,16"}, c, e));                            // tiles need a blocked GEMM
     CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,512"}, c, e));          // too few fields

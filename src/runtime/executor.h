@@ -28,7 +28,9 @@ struct ExecutorOptions {
     // Phase 7. Only meaningful with conv == Im2Col (any other GEMM backend with Direct is rejected). RowAxpy, the default,
     // is the Phase 6 GEMM. PackedBlocked packs every Conv weight matrix once, in create(); the executor owns the copy.
     GemmBackend gemm = GemmBackend::RowAxpy;
-    GemmTiles tiles;                         // used by Blocked and PackedBlocked
+    GemmTiles tiles;                         // used by Blocked, PackedBlocked and Avx2Blocked
+    // Phase 9. Only meaningful with conv == Im2Col. Reference (default) is the Phase 6 im2col; Optimised builds the same matrix faster.
+    Im2ColKernel im2col = Im2ColKernel::Reference;
 };
 
 struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
@@ -50,12 +52,15 @@ public:
             backend_ = other.backend_;
             gemm_ = other.gemm_;
             tiles_ = other.tiles_;
+            im2col_kernel_ = other.im2col_kernel_;
             packed_ = std::move(other.packed_);
             packed_offset_ = std::move(other.packed_offset_);
             packing_ns_ = other.packing_ns_;
             workspace_ = std::move(other.workspace_);
             profiling_ = other.profiling_;
             node_ns_ = std::move(other.node_ns_);
+            node_im2col_ns_ = std::move(other.node_im2col_ns_);
+            node_gemm_ns_ = std::move(other.node_gemm_ns_);
             shapes_ = std::move(other.shapes_);
             storage_ = std::move(other.storage_);
             views_ = std::move(other.views_);
@@ -65,12 +70,15 @@ public:
             other.backend_ = ConvBackend::Direct;
             other.gemm_ = GemmBackend::RowAxpy;
             other.tiles_ = GemmTiles{};
+            other.im2col_kernel_ = Im2ColKernel::Reference;
             other.packed_.clear();
             other.packed_offset_.clear();
             other.packing_ns_ = 0;
             other.workspace_.clear();
             other.profiling_ = false;
             other.node_ns_.clear();
+            other.node_im2col_ns_.clear();
+            other.node_gemm_ns_.clear();
             other.shapes_.clear();
             other.storage_.clear();
             other.views_.clear();
@@ -95,6 +103,7 @@ public:
     ConvBackend conv_backend() const noexcept { return backend_; }
     GemmBackend gemm_backend() const noexcept { return gemm_; }
     const GemmTiles& gemm_tiles() const noexcept { return tiles_; }
+    Im2ColKernel im2col_kernel() const noexcept { return im2col_kernel_; }
     // Bytes of packed weight copies owned by the executor (0 unless gemm == PackedBlocked) and the time create() spent packing them.
     std::uint64_t packed_weight_bytes() const noexcept { return static_cast<std::uint64_t>(packed_.size()) * sizeof(float); }
     std::uint64_t packing_nanoseconds() const noexcept { return packing_ns_; }
@@ -114,6 +123,11 @@ public:
     Status enable_profiling(bool on) noexcept;
     bool profiling() const noexcept { return profiling_; }
     const std::vector<std::uint64_t>& node_nanoseconds() const noexcept { return node_ns_; }
+    // Phase 9: with profiling on and the Im2Col backend, the time of each Conv node split into its two phases (same indexing as
+    // node_nanoseconds(); zero for non-Conv nodes and for the Direct backend). The GEMM part includes the bias. The two parts are
+    // measured with separate clock reads inside the convolution, so im2col + GEMM is slightly less than the node's own time.
+    const std::vector<std::uint64_t>& node_im2col_nanoseconds() const noexcept { return node_im2col_ns_; }
+    const std::vector<std::uint64_t>& node_gemm_nanoseconds() const noexcept { return node_gemm_ns_; }
 
 private:
     friend struct ExecutorInspector;
@@ -129,11 +143,14 @@ private:
     std::vector<float> workspace_;              // shared im2col scratch (Im2Col backend only)
     GemmBackend gemm_ = GemmBackend::RowAxpy;
     GemmTiles tiles_;
+    Im2ColKernel im2col_kernel_ = Im2ColKernel::Reference;
     std::vector<float> packed_;                 // all packed Conv weight matrices, back to back (PackedBlocked only)
     std::vector<std::uint64_t> packed_offset_;  // per node index: float offset of its packed matrix in packed_ (unused entries: ~0)
     std::uint64_t packing_ns_ = 0;
     bool profiling_ = false;
     std::vector<std::uint64_t> node_ns_;        // per-node nanoseconds of the last run (profiling only)
+    std::vector<std::uint64_t> node_im2col_ns_; // per-node im2col nanoseconds (Conv nodes, Im2Col backend, profiling only)
+    std::vector<std::uint64_t> node_gemm_ns_;   // per-node GEMM nanoseconds (same)
     std::vector<Shape> shapes_;                 // declared shape of every tensor id
     std::vector<std::vector<float>> storage_;   // owned buffer per tensor id (empty for input, constants, Reshape outputs)
     std::vector<TensorView> views_;             // where each tensor's data lives right now (reset per run)

@@ -121,6 +121,13 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
     if (options.gemm != GemmBackend::RowAxpy && options.conv != ConvBackend::Im2Col) {
         return make_error(StatusCode::InvalidParameter, kOp, "a blocked GEMM backend needs the Im2Col convolution backend");
     }
+    if (options.im2col != Im2ColKernel::Reference && options.im2col != Im2ColKernel::Optimised) {
+        return make_error(StatusCode::InvalidParameter, kOp, "unknown im2col kernel");
+    }
+    if (options.im2col != Im2ColKernel::Reference && options.conv != ConvBackend::Im2Col) {
+        return make_error(StatusCode::InvalidParameter, kOp, "an im2col kernel option needs the Im2Col convolution backend");
+    }
+    im2col_kernel_ = options.im2col;
     gemm_ = options.gemm;
     tiles_ = options.tiles;
     if (gemm_ != GemmBackend::RowAxpy) {
@@ -262,7 +269,11 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
 // ------------------------------------------------------------------------------------ execution
 Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     output = TensorView{};
-    if (profiling_) std::fill(node_ns_.begin(), node_ns_.end(), std::uint64_t{0});  // also when the run is rejected below
+    if (profiling_) {  // also when the run is rejected below
+        std::fill(node_ns_.begin(), node_ns_.end(), std::uint64_t{0});
+        std::fill(node_im2col_ns_.begin(), node_im2col_ns_.end(), std::uint64_t{0});
+        std::fill(node_gemm_ns_.begin(), node_gemm_ns_.end(), std::uint64_t{0});
+    }
     if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
 
     Status st = validate_view(input, kOp, "input");
@@ -313,6 +324,8 @@ Status Executor::enable_profiling(bool on) noexcept {
     if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
     try {
         node_ns_.assign(on ? model_->nodes().size() : 0, 0);
+        node_im2col_ns_.assign(on ? model_->nodes().size() : 0, 0);
+        node_gemm_ns_.assign(on ? model_->nodes().size() : 0, 0);
     } catch (const std::bad_alloc&) {
         return make_error(StatusCode::OutOfMemory, kOp, "out of memory while allocating the profile");
     }
@@ -354,6 +367,7 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
                 GemmSelection sel;
                 sel.backend = gemm_;
                 sel.tiles = tiles_;
+                sel.im2col = im2col_kernel_;
                 if (gemm_ == GemmBackend::PackedBlocked) {
                     u64 pf = 0;
                     const u64 cout = in[1].shape.dims[0];
@@ -364,7 +378,13 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
                     sel.packed = packed_.data() + packed_offset_[nd.index];
                     sel.packed_count = pf;
                 }
+                ConvPhaseTimes phase;  // plain stack object; only handed to the convolution when profiling
+                if (profiling_ && nd.index < node_im2col_ns_.size()) sel.times = &phase;
                 st = conv_im2col(in[0], in[1], in[2], *a, y, workspace_.data(), workspace_.size(), sel);
+                if (sel.times != nullptr) {
+                    node_im2col_ns_[nd.index] = phase.im2col_ns;
+                    node_gemm_ns_[nd.index] = phase.gemm_ns;
+                }
             } else {
                 st = conv(in[0], in[1], in[2], *a, y);
             }
