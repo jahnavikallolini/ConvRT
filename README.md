@@ -1,8 +1,8 @@
 # ConvRT
 
 Fixed-shape CPU inference runtime for ResNet-18 (C++17, MSVC, CMake, Ninja).
-Phases 0-4 are in place: scaffolding, model format and loader, tensor views and scalar reference operators, and a
-graph executor that runs the whole network. There is no optimised kernel yet.
+Phases 0-5 are in place: scaffolding, model format and loader, tensor views and scalar reference operators, and a
+graph executor that runs the whole network, and a benchmark framework. There is no optimised kernel yet.
 
 ## Build (from an "x64 Native Tools" / Developer PowerShell prompt, so `cl` is on PATH)
 
@@ -171,3 +171,14 @@ arena, buffer reuse or fusion. Details: [docs/EXECUTOR.md](docs/EXECUTOR.md).
     build\debug\test_executor.exe artifacts\model\resnet18.cvrt artifacts\reference artifacts\real_images
 
 The Debug build runs 3 of the 10 real images (unoptimised scalar kernels are slow); Release runs all 10.
+
+## Phase 5: benchmarking
+
+`build\release\convrt_benchmark.exe` measures model loading, executor construction, first/warm-up/steady-state inference
+latency (min, median, mean, P90/P95/P99 where the sample supports them, standard deviation), throughput, per-operator and
+per-node time (through the optional `Executor::enable_profiling`, off by default and bit-identical when on), and memory,
+over independent repetitions, and writes a JSON report with `--output`. It measures the scalar baseline only; no kernel
+was optimised. Commands, methodology and caveats: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). CTest runs only unit tests and a
+one-iteration smoke test.
+
+    build\release\convrt_benchmark.exe --output benchmarks\results\baseline_release.json

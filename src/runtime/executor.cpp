@@ -1,5 +1,7 @@
 #include "runtime/executor.h"
 
+#include <algorithm>
+#include <chrono>
 #include <new>
 #include <variant>
 
@@ -191,6 +193,7 @@ Status Executor::build(const cm::Model& m) {
 // ------------------------------------------------------------------------------------ execution
 Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     output = TensorView{};
+    if (profiling_) std::fill(node_ns_.begin(), node_ns_.end(), std::uint64_t{0});  // also when the run is rejected below
     if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
 
     Status st = validate_view(input, kOp, "input");
@@ -211,8 +214,17 @@ Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     }
     views_[input_id_] = input;
 
+    std::size_t position = 0;
     for (const cm::NodeInfo& nd : model_->nodes()) {
-        st = execute_node(nd);
+        if (profiling_) {
+            const auto t0 = std::chrono::steady_clock::now();
+            st = execute_node(nd);
+            const auto t1 = std::chrono::steady_clock::now();
+            node_ns_[position] = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+        } else {
+            st = execute_node(nd);
+        }
+        ++position;
         if (!st.ok()) {
             for (std::size_t id = 0; id < views_.size(); ++id) {
                 if (tensors[id].kind != cm::TensorKind::Constant) views_[id] = TensorView{};
@@ -222,6 +234,17 @@ Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     }
     if (views_[output_id_].data == nullptr) return make_error(StatusCode::InvalidParameter, kOp, "the graph output was not produced");
     output = views_[output_id_];
+    return {};
+}
+
+Status Executor::enable_profiling(bool on) noexcept {
+    if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
+    try {
+        node_ns_.assign(on ? model_->nodes().size() : 0, 0);
+    } catch (const std::bad_alloc&) {
+        return make_error(StatusCode::OutOfMemory, kOp, "out of memory while allocating the profile");
+    }
+    profiling_ = on;
     return {};
 }
 

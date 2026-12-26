@@ -37,12 +37,16 @@ public:
             input_id_ = other.input_id_;
             output_id_ = other.output_id_;
             storage_bytes_ = other.storage_bytes_;
+            profiling_ = other.profiling_;
+            node_ns_ = std::move(other.node_ns_);
             shapes_ = std::move(other.shapes_);
             storage_ = std::move(other.storage_);
             views_ = std::move(other.views_);
             other.model_ = nullptr;
             other.input_shape_ = other.output_shape_ = Shape{};
             other.storage_bytes_ = 0;
+            other.profiling_ = false;
+            other.node_ns_.clear();
             other.shapes_.clear();
             other.storage_.clear();
             other.views_.clear();
@@ -68,6 +72,15 @@ public:
     // index, operator and tensor id of the first failure together with the operator's own error code.
     Status run(const TensorView& input, TensorView& output) noexcept;
 
+    // Optional per-node timing (off by default). When enabled, run() reads a steady clock around every node and stores
+    // the elapsed nanoseconds, indexed by node position in file order, in node_nanoseconds(). The same execute path
+    // runs either way and results are bit-identical; the cost when disabled is one predictable branch per node. The
+    // clock reads add overhead, so profiled runs must not be used as end-to-end latency measurements. The vector is
+    // allocated here, never in run(); entries are zeroed at the start of every run (nodes that did not run stay 0).
+    Status enable_profiling(bool on) noexcept;
+    bool profiling() const noexcept { return profiling_; }
+    const std::vector<std::uint64_t>& node_nanoseconds() const noexcept { return node_ns_; }
+
 private:
     friend struct ExecutorInspector;
 
@@ -78,6 +91,8 @@ private:
     Shape input_shape_, output_shape_;
     model::u32 input_id_ = 0, output_id_ = 0;
     std::uint64_t storage_bytes_ = 0;
+    bool profiling_ = false;
+    std::vector<std::uint64_t> node_ns_;        // per-node nanoseconds of the last run (profiling only)
     std::vector<Shape> shapes_;                 // declared shape of every tensor id
     std::vector<std::vector<float>> storage_;   // owned buffer per tensor id (empty for input, constants, Reshape outputs)
     std::vector<TensorView> views_;             // where each tensor's data lives right now (reset per run)

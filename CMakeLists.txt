@@ -91,3 +91,27 @@ target_compile_options(test_executor PRIVATE /W4)
 add_test(NAME executor COMMAND test_executor
     ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
     ${CMAKE_SOURCE_DIR}/artifacts/real_images)
+
+# ---- Phase 5: benchmarking (measurement only; the inference code is unchanged apart from optional profiling)
+add_library(convrt_bench_support STATIC benchmarks/benchmark_support.cpp)
+target_include_directories(convrt_bench_support PUBLIC benchmarks)
+target_link_libraries(convrt_bench_support PUBLIC bcrypt psapi)
+target_compile_options(convrt_bench_support PRIVATE /W4)
+target_compile_definitions(convrt_bench_support PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+add_executable(convrt_benchmark benchmarks/benchmark.cpp)
+target_link_libraries(convrt_benchmark PRIVATE convrt_bench_support convrt_runtime convrt_platform)
+target_compile_options(convrt_benchmark PRIVATE /W4)
+target_compile_definitions(convrt_benchmark PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN CONVRT_BUILD_TYPE="$<CONFIG>")
+
+add_executable(test_benchmark_support tests/test_benchmark_support.cpp)
+target_link_libraries(test_benchmark_support PRIVATE convrt_bench_support convrt_runtime)
+target_compile_options(test_benchmark_support PRIVATE /W4)
+target_compile_definitions(test_benchmark_support PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_test(NAME benchmark_support COMMAND test_benchmark_support ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt)
+
+# Smoke test: the smallest possible benchmark (one repetition, one measured run, one profiled run). The real
+# benchmark is never run by CTest; see docs/BENCHMARKS.md.
+add_test(NAME benchmark_smoke COMMAND convrt_benchmark
+    --model ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt --warmup 0 --iterations 1 --repetitions 1 --profile-iterations 1
+    --output ${CMAKE_BINARY_DIR}/benchmark_smoke.json)

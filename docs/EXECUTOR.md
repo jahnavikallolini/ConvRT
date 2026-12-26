@@ -82,7 +82,7 @@ through a test-only `friend struct ExecutorInspector` defined in the test, not t
 ## Limitations
 
 * Fixed `[1,3,224,224]` FP32 NCHW; one input, one output.
-* Intermediates are never reused: about 29 MB of buffers (see `storage_bytes()`).
+* Intermediates are never reused: about 23 MB (22,986,656 bytes) of buffers (see `storage_bytes()`).
 * Scalar, single-threaded kernels: slow, especially unoptimised builds.
 * Unsupported-operator and missing-tensor construction errors exist in code but cannot be reached from a `Model` built by
   the loader, so they are not exercised by tests; the error-path tests corrupt the executor's declared shapes instead.
