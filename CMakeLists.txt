@@ -62,3 +62,23 @@ add_executable(test_loader tests/test_loader.cpp)
 target_link_libraries(test_loader PRIVATE convrt_model)
 target_compile_options(test_loader PRIVATE /W4)
 add_test(NAME loader COMMAND test_loader ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt)
+
+# ---- Phase 3: tensor views and reference CPU operators (scalar C++17; still no SIMD/OpenMP)
+add_library(convrt_runtime STATIC
+    src/runtime/tensor.cpp
+    src/runtime/model_bridge.cpp
+    src/runtime/operators/conv.cpp
+    src/runtime/operators/relu_add.cpp
+    src/runtime/operators/maxpool.cpp
+    src/runtime/operators/gemm_reduce_reshape.cpp)
+target_include_directories(convrt_runtime PUBLIC src)
+target_link_libraries(convrt_runtime PUBLIC convrt_model)
+target_compile_options(convrt_runtime PRIVATE /W4)
+target_compile_definitions(convrt_runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# argv[1] = official .cvrt model, argv[2] = tracked reference tensors (.npy); no Python needed at test time.
+add_executable(test_operators tests/test_operators.cpp)
+target_link_libraries(test_operators PRIVATE convrt_runtime)
+target_compile_options(test_operators PRIVATE /W4)
+add_test(NAME operators COMMAND test_operators
+    ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference)
