@@ -39,6 +39,9 @@ All accumulate in FP32 in a fixed order, so results are bit-reproducible. `Out =
 
 `conv_output_shape` and `maxpool_output_shape` expose the output-size formula for later planning code.
 
+Phase 10 adds two further MaxPool kernels with exactly the same semantics (`maxpool_optimised`, portable, and `maxpool_avx2`, needs AVX2) in
+`operators/maxpool_kernels.h`; the original `maxpool()` stays the reference and the default. See [PHASE10.md](PHASE10.md).
+
 ## Tests
 
 `test_operators <model.cvrt> <reference-dir>` (registered as the CTest `operators` test): tensor/shape/view tests;

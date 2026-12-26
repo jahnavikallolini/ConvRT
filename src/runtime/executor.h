@@ -18,6 +18,7 @@
 
 #include "model/model.h"
 #include "runtime/operators/conv_im2col.h"
+#include "runtime/operators/maxpool_kernels.h"
 #include "runtime/tensor.h"
 
 namespace convrt::runtime {
@@ -31,6 +32,9 @@ struct ExecutorOptions {
     GemmTiles tiles;                         // used by Blocked, PackedBlocked and Avx2Blocked
     // Phase 9. Only meaningful with conv == Im2Col. Reference (default) is the Phase 6 im2col; Optimised builds the same matrix faster.
     Im2ColKernel im2col = Im2ColKernel::Reference;
+    // Phase 10. Independent of the convolution and GEMM backends. Reference (default) is the original maxpool(); Optimised is portable C++;
+    // Avx2 needs AVX2 and YMM state support (create() fails with Unsupported otherwise).
+    MaxPoolKernel maxpool = MaxPoolKernel::Reference;
 };
 
 struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
@@ -53,6 +57,7 @@ public:
             gemm_ = other.gemm_;
             tiles_ = other.tiles_;
             im2col_kernel_ = other.im2col_kernel_;
+            maxpool_kernel_ = other.maxpool_kernel_;
             packed_ = std::move(other.packed_);
             packed_offset_ = std::move(other.packed_offset_);
             packing_ns_ = other.packing_ns_;
@@ -71,6 +76,7 @@ public:
             other.gemm_ = GemmBackend::RowAxpy;
             other.tiles_ = GemmTiles{};
             other.im2col_kernel_ = Im2ColKernel::Reference;
+            other.maxpool_kernel_ = MaxPoolKernel::Reference;
             other.packed_.clear();
             other.packed_offset_.clear();
             other.packing_ns_ = 0;
@@ -104,6 +110,7 @@ public:
     GemmBackend gemm_backend() const noexcept { return gemm_; }
     const GemmTiles& gemm_tiles() const noexcept { return tiles_; }
     Im2ColKernel im2col_kernel() const noexcept { return im2col_kernel_; }
+    MaxPoolKernel maxpool_kernel() const noexcept { return maxpool_kernel_; }
     // Bytes of packed weight copies owned by the executor (0 unless gemm == PackedBlocked) and the time create() spent packing them.
     std::uint64_t packed_weight_bytes() const noexcept { return static_cast<std::uint64_t>(packed_.size()) * sizeof(float); }
     std::uint64_t packing_nanoseconds() const noexcept { return packing_ns_; }
@@ -144,6 +151,7 @@ private:
     GemmBackend gemm_ = GemmBackend::RowAxpy;
     GemmTiles tiles_;
     Im2ColKernel im2col_kernel_ = Im2ColKernel::Reference;
+    MaxPoolKernel maxpool_kernel_ = MaxPoolKernel::Reference;
     std::vector<float> packed_;                 // all packed Conv weight matrices, back to back (PackedBlocked only)
     std::vector<std::uint64_t> packed_offset_;  // per node index: float offset of its packed matrix in packed_ (unused entries: ~0)
     std::uint64_t packing_ns_ = 0;

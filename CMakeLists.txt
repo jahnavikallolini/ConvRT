@@ -76,11 +76,15 @@ add_library(convrt_runtime STATIC
     src/runtime/cpu_features.cpp
     src/runtime/operators/relu_add.cpp
     src/runtime/operators/maxpool.cpp
+    src/runtime/operators/maxpool_kernels.cpp
+    src/runtime/operators/maxpool_avx2.cpp
     src/runtime/operators/gemm_reduce_reshape.cpp)
 target_include_directories(convrt_runtime PUBLIC src)
 target_link_libraries(convrt_runtime PUBLIC convrt_model convrt_platform)
 # Phase 8: /arch:AVX2 is applied to this ONE source file only. No target or global flag enables AVX2; the dispatcher checks CPU and OS first.
 set_source_files_properties(src/runtime/operators/gemm_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+# Phase 10: and to the AVX2 MaxPool file, which is likewise reached only through a CPU and OS check.
+set_source_files_properties(src/runtime/operators/maxpool_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 target_compile_options(convrt_runtime PRIVATE /W4)
 target_compile_definitions(convrt_runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
@@ -157,3 +161,15 @@ add_executable(test_im2col_opt tests/test_im2col_opt.cpp)
 target_link_libraries(test_im2col_opt PRIVATE convrt_runtime)
 target_compile_options(test_im2col_opt PRIVATE /W4)
 add_test(NAME im2col_opt COMMAND test_im2col_opt)
+
+# Phase 10: MaxPool isolated micro-benchmark (experimental candidates + runtime kernels)
+add_executable(convrt_maxpool_bench benchmarks/maxpool_bench.cpp)
+target_link_libraries(convrt_maxpool_bench PRIVATE convrt_bench_support convrt_runtime convrt_platform)
+target_compile_options(convrt_maxpool_bench PRIVATE /W4)
+target_compile_definitions(convrt_maxpool_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# Phase 10: MaxPool kernel tests (the original maxpool() is the oracle)
+add_executable(test_maxpool_opt tests/test_maxpool_opt.cpp)
+target_link_libraries(test_maxpool_opt PRIVATE convrt_runtime)
+target_compile_options(test_maxpool_opt PRIVATE /W4)
+add_test(NAME maxpool_opt COMMAND test_maxpool_opt)

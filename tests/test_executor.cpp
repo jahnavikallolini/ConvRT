@@ -1026,6 +1026,160 @@ static void test_im2col_kernels() {
     }
 }
 
+// Phase 10: MaxPool kernels (independent of the convolution and GEMM backends)
+static Executor make_executor_mp(ConvBackend conv, GemmBackend gemm, Im2ColKernel im2col, MaxPoolKernel mp) {
+    ExecutorOptions o;
+    o.conv = conv;
+    o.gemm = gemm;
+    o.im2col = im2col;
+    o.maxpool = mp;
+    Executor e;
+    const Status s = Executor::create(model(), e, o);
+    if (!s.ok()) std::printf("test bug: cannot create executor: %s\n", s.what());
+    return e;
+}
+
+static void test_maxpool_kernels() {
+    CHECK(g_have_seed[0] && g_have_seed[1] && g_have_seed[2]);
+    if (!(g_have_seed[0] && g_have_seed[1] && g_have_seed[2])) return;
+    const bool have_avx2 = avx2_supported();
+    const GemmBackend fast_gemm = have_avx2 ? GemmBackend::Avx2Blocked : GemmBackend::Blocked;
+    const ExecutorOptions defaults;
+    CHECK(defaults.maxpool == MaxPoolKernel::Reference && defaults.conv == ConvBackend::Direct && defaults.im2col == Im2ColKernel::Reference);
+
+    // the reference: Blocked GEMM, Phase 6 im2col, original MaxPool; every candidate must reproduce every tensor of it bit for bit
+    Executor ref = make_executor_mp(ConvBackend::Im2Col, GemmBackend::Blocked, Im2ColKernel::Reference, MaxPoolKernel::Reference);
+    struct Cand { const char* name; Executor ex; };
+    std::vector<Cand> cands;
+    cands.push_back({"blocked + optimised maxpool", make_executor_mp(ConvBackend::Im2Col, GemmBackend::Blocked, Im2ColKernel::Reference, MaxPoolKernel::Optimised)});
+    cands.push_back({"phase9 stack + optimised maxpool", make_executor_mp(ConvBackend::Im2Col, fast_gemm, Im2ColKernel::Optimised, MaxPoolKernel::Optimised)});
+    cands.push_back({"phase9 stack + reference maxpool", make_executor_mp(ConvBackend::Im2Col, fast_gemm, Im2ColKernel::Optimised, MaxPoolKernel::Reference)});
+    if (have_avx2) {
+        cands.push_back({"blocked + avx2 maxpool", make_executor_mp(ConvBackend::Im2Col, GemmBackend::Blocked, Im2ColKernel::Reference, MaxPoolKernel::Avx2)});
+        cands.push_back({"phase9 stack + avx2 maxpool", make_executor_mp(ConvBackend::Im2Col, fast_gemm, Im2ColKernel::Optimised, MaxPoolKernel::Avx2)});
+    }
+    CHECK(ref.valid() && ref.maxpool_kernel() == MaxPoolKernel::Reference);
+    for (Cand& c : cands) {
+        CHECK(c.ex.valid());
+        CHECK(c.ex.storage_bytes() == ref.storage_bytes() && c.ex.packed_weight_bytes() == ref.packed_weight_bytes());  // no extra memory
+    }
+    CHECK(cands[0].ex.maxpool_kernel() == MaxPoolKernel::Optimised);
+    CHECK(cands[1].ex.workspace_bytes() == ref.workspace_bytes());
+    for (int sd = 0; sd < 3; ++sd) {
+        TensorView orf;
+        EXPECT_OK(ref.run(view_of(g_seed[sd].input, input_shape()), orf));
+        const Vec ref_logits = copy_of(orf);
+        for (Cand& c : cands) {
+            TensorView o;
+            EXPECT_OK(c.ex.run(view_of(g_seed[sd].input, input_shape()), o));
+            u64 compared = 0;
+            CHECK(all_tensors_identical(ref, c.ex, &compared) && compared == 49);  // every intermediate tensor, the pooled one included
+            CHECK(bits_equal(copy_of(o), ref_logits));
+            CHECK(error_of(o.data, g_seed[sd].logits).max_abs < 1e-3);
+        }
+        std::printf("  seed %d: %zu MaxPool/GEMM/im2col stacks, all 49 tensors and the logits bit-identical to the reference\n", sd, cands.size());
+    }
+#ifdef NDEBUG
+    {   // the Direct convolution with a different MaxPool kernel: independent of the convolution backend
+        Executor direct_ref = make_executor_mp(ConvBackend::Direct, GemmBackend::RowAxpy, Im2ColKernel::Reference, MaxPoolKernel::Reference);
+        Executor direct_opt = make_executor_mp(ConvBackend::Direct, GemmBackend::RowAxpy, Im2ColKernel::Reference, MaxPoolKernel::Optimised);
+        TensorView a, b, c;
+        EXPECT_OK(direct_ref.run(view_of(g_seed[0].input, input_shape()), a));
+        EXPECT_OK(direct_opt.run(view_of(g_seed[0].input, input_shape()), b));
+        EXPECT_OK(ref.run(view_of(g_seed[0].input, input_shape()), c));  // the tensors of `ref` hold the last input it ran: bring it to seed 0 too
+        CHECK(all_tensors_identical(direct_ref, direct_opt) && all_tensors_identical(direct_ref, ref) && bits_equal(copy_of(a), copy_of(b)));
+        CHECK(direct_opt.maxpool_kernel() == MaxPoolKernel::Optimised && direct_opt.conv_backend() == ConvBackend::Direct);
+    }
+#endif
+    // real images
+    {
+#ifdef NDEBUG
+        const int n_images = 10;
+#else
+        const int n_images = 2;
+#endif
+        int agree = 0;
+        for (int i = 0; i < n_images; ++i) {
+            char idx[8];
+            std::snprintf(idx, sizeof idx, "%02d", i);
+            Case c;
+            if (!load_case(g_img_dir + "/input_" + idx + ".npy", g_img_dir + "/logits_" + idx + ".npy", c)) { CHECK(false); continue; }
+            TensorView orf;
+            EXPECT_OK(ref.run(view_of(c.input, input_shape()), orf));
+            const Vec ref_logits = copy_of(orf);
+            bool all_same = true;
+            for (Cand& cd : cands) {
+                TensorView o;
+                EXPECT_OK(cd.ex.run(view_of(c.input, input_shape()), o));
+                all_same = all_same && bits_equal(copy_of(o), ref_logits);
+            }
+            CHECK(all_same);
+            agree += argmax(orf.data, 1000) == argmax(c.logits.data(), 1000);
+        }
+        std::printf("  %d real images: every MaxPool stack bit-identical to the reference; top-1 agreement with PyTorch %d/%d\n", n_images, agree, n_images);
+        CHECK(agree == n_images);
+    }
+    // profiling: bit-identical, the MaxPool node is timed; moves carry the kernel; repeated runs
+    {
+        Executor& ex = cands[1].ex;
+        TensorView a, b;
+        EXPECT_OK(ex.run(view_of(g_seed[1].input, input_shape()), a));
+        const Vec plain = copy_of(a);
+        EXPECT_OK(ex.enable_profiling(true));
+        EXPECT_OK(ex.run(view_of(g_seed[1].input, input_shape()), b));
+        CHECK(bits_equal(plain, copy_of(b)) && ex.node_nanoseconds().size() == 49);
+        u64 pool_ns = 0;
+        int pools = 0;
+        for (size_t i = 0; i < model().nodes().size(); ++i)
+            if (model().nodes()[i].op == cm::OpType::MaxPool) { pool_ns = ex.node_nanoseconds()[i]; ++pools; }
+        CHECK(pools == 1 && pool_ns > 0);
+        EXPECT_OK(ex.enable_profiling(false));
+        const float* ws = ExecutorInspector::workspace(ex).data();
+        Executor moved = std::move(ex);
+        CHECK(moved.maxpool_kernel() == MaxPoolKernel::Optimised && ex.maxpool_kernel() == MaxPoolKernel::Reference && !ex.valid());
+        CHECK(ExecutorInspector::workspace(moved).data() == ws);
+        TensorView c1, c2;
+        EXPECT_OK(moved.run(view_of(g_seed[1].input, input_shape()), c1));
+        EXPECT_OK(moved.run(view_of(g_seed[0].input, input_shape()), c2));
+        EXPECT_OK(moved.run(view_of(g_seed[1].input, input_shape()), c1));
+        CHECK(bits_equal(plain, copy_of(c1)) && ExecutorInspector::workspace(moved).data() == ws);
+        ex = std::move(moved);  // and back
+        CHECK(ex.valid() && ex.maxpool_kernel() == MaxPoolKernel::Optimised);
+    }
+    // rejected options leave the destination untouched
+    {
+        Executor target;
+        ExecutorOptions o;
+        o.maxpool = static_cast<MaxPoolKernel>(7);
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "MaxPool kernel");
+        CHECK(!target.valid());
+    }
+    // simulated hardware without AVX2: creating an AVX2 MaxPool executor is refused; the portable kernel is unaffected
+    {
+        ScopedAvx2Disable off;
+        Executor target;
+        ExecutorOptions o;
+        o.maxpool = MaxPoolKernel::Avx2;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::Unsupported, "AVX2");
+        CHECK(!target.valid());
+        if (have_avx2) {  // an executor built earlier cannot run the AVX2 MaxPool now: clean error, no output view, no crash
+            TensorView out;
+            EXPECT_ERROR(cands.back().ex.run(view_of(g_seed[0].input, input_shape()), out), StatusCode::Unsupported, "AVX2");
+            CHECK(out.data == nullptr);
+        }
+        Executor still_ok = make_executor_mp(ConvBackend::Im2Col, GemmBackend::Blocked, Im2ColKernel::Reference, MaxPoolKernel::Optimised);
+        TensorView out;
+        CHECK(still_ok.valid());
+        EXPECT_OK(still_ok.run(view_of(g_seed[0].input, input_shape()), out));
+        CHECK(error_of(out.data, g_seed[0].logits).max_abs < 1e-3);
+    }
+    if (have_avx2) {
+        TensorView out;
+        EXPECT_OK(cands.back().ex.run(view_of(g_seed[0].input, input_shape()), out));  // works again once the simulation ends
+        CHECK(error_of(out.data, g_seed[0].logits).max_abs < 1e-3);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::printf("usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>\n");
@@ -1056,6 +1210,7 @@ int main(int argc, char** argv) {
         {"conv backends", test_conv_backends},
         {"gemm backends", test_gemm_backends},
         {"im2col kernels", test_im2col_kernels},
+        {"maxpool kernels", test_maxpool_kernels},
     };
     for (const Group& g : groups) {
         ++g_groups;

@@ -88,7 +88,7 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col";
+                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -128,6 +128,14 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
                 return false;
             }
             c.im2col_kernel = v;
+            continue;
+        }
+        if (a == "--maxpool") {
+            if (v != "reference" && v != "optimised" && v != "avx2") {
+                error = "invalid value '" + v + "' for --maxpool (expected reference, optimised or avx2)";
+                return false;
+            }
+            c.maxpool_kernel = v;
             continue;
         }
         if (a == "--tile") {  // BM,BN,BK,NR
@@ -193,6 +201,7 @@ std::string usage() {
            "  --gemm <rowaxpy|blocked|packed|avx2>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col; avx2 needs AVX2 hardware and nr 8 or 16)\n"
            "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
            "  --im2col <reference|optimised>  routine that builds the im2col matrix (default reference; needs --conv im2col)\n"
+           "  --maxpool <reference|optimised|avx2>  MaxPool kernel (default reference = the original; avx2 needs AVX2 hardware; any --conv)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";
 }

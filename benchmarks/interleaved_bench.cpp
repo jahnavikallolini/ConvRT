@@ -31,6 +31,7 @@ struct Backend {
     cr::ExecutorOptions options;
     cr::Executor ex;
     std::vector<double> ms;
+    std::vector<double> pool_ms;  // MaxPool node time of each round (only with --node-times)
     std::string checksum;
     double create_ms = 0;
 };
@@ -39,17 +40,19 @@ struct Backend {
 int main(int argc, char** argv) {
     std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
     int rounds = 30, warmup = 2;
-    bool phase8_only = false, phase9 = false;
+    bool phase8_only = false, phase9 = false, phase10 = false, node_times = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) model_path = argv[++i];
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
         else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--phase10") phase10 = true;  // Phase 10: AVX2 GEMM + optimised im2col with each MaxPool kernel
+        else if (a == "--node-times") node_times = true;  // enable per-node profiling in every executor and record the MaxPool node time of each round
         else if (a == "--phase9") phase9 = true;  // Phase 9: AVX2 and Blocked, each with the reference and the optimised im2col
         else if (a == "--phase8") phase8_only = true;  // only rowaxpy, blocked, packed and the avx2 backends
         else {
-            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9] [--output report.json]\n");
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10] [--node-times] [--output report.json]\n");
             return 2;
         }
     }
@@ -64,13 +67,14 @@ int main(int argc, char** argv) {
     const std::string sha = cb::sha256_file_hex(model_path, file_size);
 
     std::vector<std::unique_ptr<Backend>> backends;
-    auto add = [&](const char* name, cr::GemmBackend g, cr::GemmTiles t, cr::Im2ColKernel k = cr::Im2ColKernel::Reference) {
+    auto add = [&](const char* name, cr::GemmBackend g, cr::GemmTiles t, cr::Im2ColKernel k = cr::Im2ColKernel::Reference, cr::MaxPoolKernel mp = cr::MaxPoolKernel::Reference) {
         auto b = std::make_unique<Backend>();
         b->name = name;
         b->options.conv = cr::ConvBackend::Im2Col;
         b->options.gemm = g;
         b->options.tiles = t;
         b->options.im2col = k;
+        b->options.maxpool = mp;
         backends.push_back(std::move(b));
     };
     if (phase9) {  // index 0 is the baseline of every paired ratio: the Phase 8 AVX2 backend with the Phase 6 im2col
@@ -80,7 +84,14 @@ int main(int argc, char** argv) {
         add("phase7 blocked + reference im2col", cr::GemmBackend::Blocked, cr::GemmTiles{});
         add("phase9 blocked + optimised im2col", cr::GemmBackend::Blocked, cr::GemmTiles{}, cr::Im2ColKernel::Optimised);
     }
-    if (!phase9) {
+    if (phase10) {  // index 0 is the baseline: the Phase 9 configuration (AVX2 GEMM, optimised im2col, original MaxPool)
+        const auto o = cr::Im2ColKernel::Optimised;
+        add("phase9 avx2 + opt im2col + reference maxpool", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, o, cr::MaxPoolKernel::Reference);
+        add("phase10 ... + optimised maxpool", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, o, cr::MaxPoolKernel::Optimised);
+        if (cr::avx2_supported()) add("phase10 ... + avx2 maxpool", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, o, cr::MaxPoolKernel::Avx2);
+        else std::printf("AVX2 not supported on this machine: the avx2 backends are not measured\n");
+    }
+    if (!phase9 && !phase10) {
     add("phase6 reference (rowaxpy)", cr::GemmBackend::RowAxpy, cr::GemmTiles{});
     add("blocked 3,128,512,16", cr::GemmBackend::Blocked, cr::GemmTiles{});
     add("packed  3,128,512,16", cr::GemmBackend::PackedBlocked, cr::GemmTiles{});
@@ -105,6 +116,13 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    std::size_t pool_node = 0;
+    for (const cm::NodeInfo& nd : loaded.model->nodes()) if (nd.op == cm::OpType::MaxPool) pool_node = nd.index;
+    if (node_times)
+        for (auto& b : backends) {
+            const cr::Status st = b->ex.enable_profiling(true);
+            if (!st.ok()) { std::fprintf(stderr, "enable_profiling failed: %s\n", st.what()); return 1; }
+        }
     const std::vector<float> input = cb::make_input(150528, 0);
     cr::Shape shape;
     cr::make_shape({1, 3, 224, 224}, shape);
@@ -121,13 +139,14 @@ int main(int argc, char** argv) {
         if (b.checksum.empty()) b.checksum = c;
         else if (b.checksum != c) { std::fprintf(stderr, "checksum changed (%s)\n", b.name.c_str()); return false; }
         if (ms) *ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (ms && node_times) b.pool_ms.push_back(static_cast<double>(b.ex.node_nanoseconds()[pool_node]) / 1e6);
         return true;
     };
     for (int w = 0; w < warmup; ++w)
         for (auto& b : backends) if (!run_once(*b, nullptr)) return 1;
 
     const std::size_t nb = backends.size();
-    const std::size_t alt = phase9 ? 2 : 1;  // second baseline: Phase 7 blocked (with the reference im2col in --phase9)
+    const std::size_t alt = phase9 ? 2 : 1;  // (Phase 10: the first optimised MaxPool)  // second baseline: Phase 7 blocked (with the reference im2col in --phase9)
     for (int r = 0; r < rounds; ++r) {
         for (std::size_t k = 0; k < nb; ++k) {  // rotate the starting backend so no backend always follows the same one
             Backend& b = *backends[(static_cast<std::size_t>(r) + k) % nb];
@@ -158,7 +177,8 @@ int main(int argc, char** argv) {
     j.field("rounds", rounds);
     j.field("warmup_passes", warmup);
     j.field("output_checksum_fnv1a64", backends[0]->checksum);
-    j.field("mode", phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
+    j.field("mode", phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
+    j.field("node_times_enabled", node_times);
     j.field("second_baseline", backends[alt]->name);
     j.field("note", "each round runs every backend once in rotating order; speedup = median over rounds of reference_ms/backend_ms for the same round");
     j.key("backends");
@@ -177,6 +197,7 @@ int main(int argc, char** argv) {
         j.field("gemm_backend", std::string(cr::to_string(b->options.gemm)));
         j.field("conv_backend", "im2col");
         j.field("im2col_kernel", std::string(cr::to_string(b->options.im2col)));
+        j.field("maxpool_kernel", std::string(cr::to_string(b->options.maxpool)));
         j.field("tile_bm", b->options.tiles.bm);
         j.field("tile_bn", b->options.tiles.bn);
         j.field("tile_bk", b->options.tiles.bk);
@@ -194,12 +215,31 @@ int main(int argc, char** argv) {
         for (int r = 0; r < rounds; ++r) vs_blocked.push_back(backends[alt]->ms[static_cast<std::size_t>(r)] / b->ms[static_cast<std::size_t>(r)]);
         std::sort(vs_blocked.begin(), vs_blocked.end());
         const double med_vb = vs_blocked.size() % 2 ? vs_blocked[vs_blocked.size() / 2] : 0.5 * (vs_blocked[vs_blocked.size() / 2 - 1] + vs_blocked[vs_blocked.size() / 2]);
-        std::printf("%-34s   vs Phase 7 blocked, paired median %.3fx  [%.3f .. %.3f]\n", "", med_vb, vs_blocked.front(), vs_blocked.back());
+        std::printf("%-34s   vs [%s], paired median %.3fx  [%.3f .. %.3f]\n", "", backends[alt]->name.c_str(), med_vb, vs_blocked.front(), vs_blocked.back());
         j.field("paired_speedup_vs_phase7_blocked_median", med_vb);
         j.field("paired_speedup_vs_phase7_blocked_min", vs_blocked.front());
         j.field("paired_speedup_vs_phase7_blocked_max", vs_blocked.back());
         j.field("paired_speedup_min", ratios.front());
         j.field("paired_speedup_max", ratios.back());
+        if (node_times) {  // MaxPool node time measured inside the same runs (profiling on in every executor, so the totals above include its tiny cost)
+            std::vector<double> pr;
+            for (int r = 0; r < rounds; ++r) pr.push_back(backends[0]->pool_ms[static_cast<std::size_t>(r)] / b->pool_ms[static_cast<std::size_t>(r)]);
+            std::sort(pr.begin(), pr.end());
+            cb::Stats ps;
+            cb::compute_stats(b->pool_ms, ps, err);
+            const double pmed = pr.size() % 2 ? pr[pr.size() / 2] : 0.5 * (pr[pr.size() / 2 - 1] + pr[pr.size() / 2]);
+            std::printf("%-34s   MaxPool node: median %.4f ms (mean %.4f, min %.4f), paired node speedup %.2fx\n", "", ps.median, ps.mean, ps.min, pmed);
+            j.field("maxpool_node_median_ms", ps.median);
+            j.field("maxpool_node_mean_ms", ps.mean);
+            j.field("maxpool_node_min_ms", ps.min);
+            j.field("maxpool_node_p90_ms", ps.p90);
+            j.field("maxpool_node_stddev_ms", ps.stddev);
+            j.field("maxpool_node_paired_speedup_median", pmed);
+            j.key("maxpool_node_samples_ms");
+            j.begin_array();
+            for (double v : b->pool_ms) j.value(v);
+            j.end_array();
+        }
         j.key("samples_ms");
         j.begin_array();
         for (double v : b->ms) j.value(v);

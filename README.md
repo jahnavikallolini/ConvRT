@@ -217,3 +217,11 @@ im2col was the largest non-GEMM cost, so `ExecutorOptions::im2col = Optimised` (
 It is **bit-identical** to the reference (all 49 tensors, seeds 0-2, 10 real images) and makes im2col about **2.3x** faster, which is about **1.05-1.06x end to end** in paired, interleaved runs
 (operator speedup and end-to-end speedup are different numbers). GEMM still dominates; MaxPool is the recommended next target. The test laptop switches power states, so only paired ratios are meaningful.
 Details, accounting and limitations: [docs/PHASE9.md](docs/PHASE9.md).
+
+## Phase 10: MaxPool optimisation and memory-access analysis
+
+MaxPool is one node (`[1,64,112,112]` -> `[1,64,56,56]`, 3x3, stride 2, padding 1) and about 2.7 % of an inference. `MaxPoolKernel::Optimised` (`--maxpool optimised`, portable C++, never the default)
+restructures it into contiguous row passes with fused taps and is **bit-identical** to the original `maxpool()` for every input (NaN, +-0, +-inf, padding-only windows; the original is unchanged and the default).
+The node gets about **6-7x** faster (isolated 2.97 -> 0.42 ms), but end to end that is only about **1.03x** (paired 1.032, 95 % CI 1.022-1.041), because eliminating MaxPool entirely could not give more than 1.028x.
+An opt-in AVX2 kernel (`--maxpool avx2`, its own `/arch:AVX2` file, CPU-checked) is 1.4x faster still on the node but adds about 0.07 % end to end and is not recommended.
+The kernels are compute-bound here, not memory-bound; there are no hardware counters, so no DRAM claims are made. Details, Amdahl analysis and limitations: [docs/PHASE10.md](docs/PHASE10.md).

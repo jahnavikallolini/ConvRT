@@ -150,6 +150,10 @@ static void test_config() {
     CHECK(c.im2col_kernel == "reference");
     CHECK(parse({"--conv", "im2col", "--im2col", "optimised"}, c, e) && c.im2col_kernel == "optimised");
     CHECK(!parse({"--im2col", "optimised"}, c, e) && !parse({"--conv", "im2col", "--im2col", "turbo"}, c, e));
+    CHECK(c.maxpool_kernel == "reference");
+    CHECK(parse({"--maxpool", "optimised"}, c, e) && c.maxpool_kernel == "optimised");  // independent of the convolution backend
+    CHECK(parse({"--conv", "im2col", "--gemm", "avx2", "--maxpool", "avx2"}, c, e) && c.maxpool_kernel == "avx2");
+    CHECK(!parse({"--maxpool", "turbo"}, c, e) && !parse({"--maxpool"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--gemm", "fast"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--tile", "3,128,512,16"}, c, e));                            // tiles need a blocked GEMM
     CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,512"}, c, e));          // too few fields

@@ -128,6 +128,13 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::InvalidParameter, kOp, "an im2col kernel option needs the Im2Col convolution backend");
     }
     im2col_kernel_ = options.im2col;
+    if (options.maxpool != MaxPoolKernel::Reference && options.maxpool != MaxPoolKernel::Optimised && options.maxpool != MaxPoolKernel::Avx2) {
+        return make_error(StatusCode::InvalidParameter, kOp, "unknown MaxPool kernel");
+    }
+    if (options.maxpool == MaxPoolKernel::Avx2 && !avx2_supported()) {
+        return make_error(StatusCode::Unsupported, kOp, "the AVX2 MaxPool kernel needs a CPU and OS with AVX2 and YMM state support");
+    }
+    maxpool_kernel_ = options.maxpool;
     gemm_ = options.gemm;
     tiles_ = options.tiles;
     if (gemm_ != GemmBackend::RowAxpy) {
@@ -395,7 +402,7 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
         case cm::OpType::MaxPool: {
             const auto* a = attrs_of<cm::MaxPoolAttrs>(nd);
             if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
-            st = maxpool(in[0], *a, y);
+            st = maxpool_run(maxpool_kernel_, in[0], *a, y);
             break;
         }
         case cm::OpType::Gemm: {

@@ -1,0 +1,40 @@
+benchmarks/results/phase10_interleaved_endtoend.json  (300 rounds, 3 backends)
+  [all] 300 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0317 CI [1.0222,1.0419]  ratio of medians 1.0353  ratio of means 1.0302
+     phase10 ... + avx2 maxpool               median ratio 1.0320 CI [1.0185,1.0378]  ratio of medians 1.0236  ratio of means 1.0227
+  [baseline<200] 300 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0317 CI [1.0225,1.0419]  ratio of medians 1.0353  ratio of means 1.0302
+     phase10 ... + avx2 maxpool               median ratio 1.0320 CI [1.0184,1.0378]  ratio of medians 1.0236  ratio of means 1.0227
+  [sym-fast] 299 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0317 CI [1.0225,1.0419]  ratio of medians 1.0356  ratio of means 1.0305
+     phase10 ... + avx2 maxpool               median ratio 1.0321 CI [1.0185,1.0384]  ratio of medians 1.0237  ratio of means 1.0270
+  [sym-slow] only 0 rounds, skipped
+  [sym-clean] 274 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0306 CI [1.0217,1.0408]  ratio of medians 1.0335  ratio of means 1.0300
+     phase10 ... + avx2 maxpool               median ratio 1.0321 CI [1.0192,1.0381]  ratio of medians 1.0207  ratio of means 1.0284
+benchmarks/results/phase10_interleaved_nodetimes.json  (300 rounds, 3 backends)
+  [all] 300 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0286 CI [1.0234,1.0360]  ratio of medians 1.0334  ratio of means 1.0294
+        node speedup 6.40x [6.22,6.96]; MaxPool share 2.75%; node-implied end-to-end 1.0240; Amdahl bound (MaxPool -> 0) 1.0283
+     phase10 ... + avx2 maxpool               median ratio 1.0274 CI [1.0203,1.0336]  ratio of medians 1.0290  ratio of means 1.0297
+        node speedup 7.64x [7.52,7.88]; MaxPool share 2.75%; node-implied end-to-end 1.0245; Amdahl bound (MaxPool -> 0) 1.0283
+  [baseline<200] 230 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0346 CI [1.0241,1.0424]  ratio of medians 1.0320  ratio of means 1.0269
+        node speedup 5.99x [5.91,6.22]; MaxPool share 2.73%; node-implied end-to-end 1.0231; Amdahl bound (MaxPool -> 0) 1.0281
+     phase10 ... + avx2 maxpool               median ratio 1.0294 CI [1.0180,1.0382]  ratio of medians 1.0314  ratio of means 1.0296
+        node speedup 7.48x [7.35,7.64]; MaxPool share 2.73%; node-implied end-to-end 1.0240; Amdahl bound (MaxPool -> 0) 1.0281
+  [sym-fast] 230 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0346 CI [1.0242,1.0424]  ratio of medians 1.0320  ratio of means 1.0269
+        node speedup 5.99x [5.91,6.22]; MaxPool share 2.73%; node-implied end-to-end 1.0231; Amdahl bound (MaxPool -> 0) 1.0281
+     phase10 ... + avx2 maxpool               median ratio 1.0294 CI [1.0178,1.0383]  ratio of medians 1.0314  ratio of means 1.0296
+        node speedup 7.48x [7.35,7.64]; MaxPool share 2.73%; node-implied end-to-end 1.0240; Amdahl bound (MaxPool -> 0) 1.0281
+  [sym-slow] 69 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0235 CI [1.0179,1.0280]  ratio of medians 1.0260  ratio of means 1.0267
+        node speedup 7.81x [7.73,7.95]; MaxPool share 2.78%; node-implied end-to-end 1.0248; Amdahl bound (MaxPool -> 0) 1.0286
+     phase10 ... + avx2 maxpool               median ratio 1.0262 CI [1.0185,1.0338]  ratio of medians 1.0244  ratio of means 1.0246
+        node speedup 8.54x [8.10,8.73]; MaxPool share 2.78%; node-implied end-to-end 1.0249; Amdahl bound (MaxPool -> 0) 1.0286
+  [sym-clean] 287 rounds
+     phase10 ... + optimised maxpool          median ratio 1.0280 CI [1.0229,1.0356]  ratio of medians 1.0337  ratio of means 1.0264
+        node speedup 6.41x [6.24,6.98]; MaxPool share 2.75%; node-implied end-to-end 1.0240; Amdahl bound (MaxPool -> 0) 1.0283
+     phase10 ... + avx2 maxpool               median ratio 1.0262 CI [1.0198,1.0329]  ratio of medians 1.0261  ratio of means 1.0254
+        node speedup 7.67x [7.53,7.91]; MaxPool share 2.75%; node-implied end-to-end 1.0245; Amdahl bound (MaxPool -> 0) 1.0283

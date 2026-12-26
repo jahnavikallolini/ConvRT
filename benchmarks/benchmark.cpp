@@ -160,8 +160,9 @@ int main(int argc, char** argv) {
     opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cr::ConvBackend::Direct;
     opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cfg.gemm_backend == "avx2" ? cr::GemmBackend::Avx2Blocked : cr::GemmBackend::RowAxpy;
     opts.im2col = cfg.im2col_kernel == "optimised" ? cr::Im2ColKernel::Optimised : cr::Im2ColKernel::Reference;
+    opts.maxpool = cfg.maxpool_kernel == "optimised" ? cr::MaxPoolKernel::Optimised : cfg.maxpool_kernel == "avx2" ? cr::MaxPoolKernel::Avx2 : cr::MaxPoolKernel::Reference;
     if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
-    std::printf("conv backend: %s | im2col kernel: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.im2col_kernel.c_str(), cfg.gemm_backend.c_str());
+    std::printf("conv backend: %s | im2col kernel: %s | maxpool kernel: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.im2col_kernel.c_str(), cfg.maxpool_kernel.c_str(), cfg.gemm_backend.c_str());
     if (opts.gemm != cr::GemmBackend::RowAxpy) std::printf(" (tiles bm=%u bn=%u bk=%u nr=%u)", opts.tiles.bm, opts.tiles.bn, opts.tiles.bk, opts.tiles.nr);
     std::printf("\n");
     std::printf("config: warmup %u, iterations %u, repetitions %u, profile iterations %u, seed %llu\n\n", cfg.warmup, cfg.iterations, cfg.repetitions,
@@ -376,6 +377,7 @@ int main(int argc, char** argv) {
         j.field("conv_backend", cfg.conv_backend);
         j.field("gemm_backend", cfg.gemm_backend);
         j.field("im2col_kernel", cfg.im2col_kernel);
+        j.field("maxpool_kernel", cfg.maxpool_kernel);
         j.field("weight_packing", opts.gemm == cr::GemmBackend::PackedBlocked);
         j.key("gemm_tiles");
         if (opts.gemm == cr::GemmBackend::RowAxpy) {
