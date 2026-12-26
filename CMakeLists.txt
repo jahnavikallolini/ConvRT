@@ -67,6 +67,7 @@ add_test(NAME loader COMMAND test_loader ${CMAKE_SOURCE_DIR}/artifacts/model/res
 add_library(convrt_runtime STATIC
     src/runtime/tensor.cpp
     src/runtime/model_bridge.cpp
+    src/runtime/executor.cpp
     src/runtime/operators/conv.cpp
     src/runtime/operators/relu_add.cpp
     src/runtime/operators/maxpool.cpp
@@ -82,3 +83,11 @@ target_link_libraries(test_operators PRIVATE convrt_runtime)
 target_compile_options(test_operators PRIVATE /W4)
 add_test(NAME operators COMMAND test_operators
     ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference)
+
+# Phase 4: graph executor test. argv[1] = .cvrt model, argv[2] = reference tensors, argv[3] = real-image tensors.
+add_executable(test_executor tests/test_executor.cpp)
+target_link_libraries(test_executor PRIVATE convrt_runtime)
+target_compile_options(test_executor PRIVATE /W4)
+add_test(NAME executor COMMAND test_executor
+    ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
+    ${CMAKE_SOURCE_DIR}/artifacts/real_images)

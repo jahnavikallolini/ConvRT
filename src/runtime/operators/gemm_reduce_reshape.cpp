@@ -6,6 +6,28 @@ using model::GemmAttrs;
 using model::ReduceMeanAttrs;
 using model::ReshapeAttrs;
 
+Status gemm_output_shape(const Shape& a, const Shape& b, const Shape& c, const GemmAttrs& at, Shape& y) noexcept {
+    static const char* op = "Gemm";
+    if (at.trans_a != 0 || at.trans_b != 1) {
+        return make_error(StatusCode::Unsupported, op, "transA = %d, transB = %d (only transA 0, transB 1 are supported)", at.trans_a, at.trans_b);
+    }
+    if (at.alpha != 1.0f || at.beta != 1.0f) {
+        return make_error(StatusCode::Unsupported, op, "alpha = %g, beta = %g (only 1 and 1 are supported)", static_cast<double>(at.alpha), static_cast<double>(at.beta));
+    }
+    if (a.rank != 2 || b.rank != 2) {
+        return make_error(StatusCode::InvalidShape, op, "A %s and B %s must be rank 2", describe(a).text, describe(b).text);
+    }
+    const u32 M = a.dims[0], K = a.dims[1], N = b.dims[0];
+    if (b.dims[1] != K) {
+        return make_error(StatusCode::ShapeMismatch, op, "A %s and B %s disagree on K (B is stored [N,K])", describe(a).text, describe(b).text);
+    }
+    if (c.rank != 1 || c.dims[0] != N) {
+        return make_error(StatusCode::ShapeMismatch, op, "bias %s must be [%u]", describe(c).text, N);
+    }
+    y = shape_of({M, N});
+    return {};
+}
+
 Status gemm(const TensorView& a, const TensorView& b, const TensorView& c, const GemmAttrs& at,
             const MutableTensorView& y) noexcept {
     static const char* op = "Gemm";
@@ -17,23 +39,10 @@ Status gemm(const TensorView& a, const TensorView& b, const TensorView& c, const
     if (!st.ok()) return st;
     st = validate_view(y, op, "output");
     if (!st.ok()) return st;
-    if (at.trans_a != 0 || at.trans_b != 1) {
-        return make_error(StatusCode::Unsupported, op, "transA = %d, transB = %d (only transA 0, transB 1 are supported)", at.trans_a, at.trans_b);
-    }
-    if (at.alpha != 1.0f || at.beta != 1.0f) {
-        return make_error(StatusCode::Unsupported, op, "alpha = %g, beta = %g (only 1 and 1 are supported)", static_cast<double>(at.alpha), static_cast<double>(at.beta));
-    }
-    if (a.shape.rank != 2 || b.shape.rank != 2) {
-        return make_error(StatusCode::InvalidShape, op, "A %s and B %s must be rank 2", describe(a.shape).text, describe(b.shape).text);
-    }
+    Shape expect;
+    st = gemm_output_shape(a.shape, b.shape, c.shape, at, expect);
+    if (!st.ok()) return st;
     const u32 M = a.shape.dims[0], K = a.shape.dims[1], N = b.shape.dims[0];
-    if (b.shape.dims[1] != K) {
-        return make_error(StatusCode::ShapeMismatch, op, "A %s and B %s disagree on K (B is stored [N,K])", describe(a.shape).text, describe(b.shape).text);
-    }
-    if (c.shape.rank != 1 || c.shape.dims[0] != N) {
-        return make_error(StatusCode::ShapeMismatch, op, "bias %s must be [%u]", describe(c.shape).text, N);
-    }
-    const Shape expect = shape_of({M, N});
     if (y.shape != expect) {
         return make_error(StatusCode::ShapeMismatch, op, "output shape %s, expected %s", describe(y.shape).text, describe(expect).text);
     }
@@ -51,18 +60,26 @@ Status gemm(const TensorView& a, const TensorView& b, const TensorView& c, const
     return {};
 }
 
+Status reduce_mean_output_shape(const Shape& x, const ReduceMeanAttrs& at, Shape& y) noexcept {
+    static const char* op = "ReduceMean";
+    if (at.keepdims != 1) return make_error(StatusCode::Unsupported, op, "keepdims = %d (only 1 is supported)", at.keepdims);
+    if (at.num_axes != 2 || at.axes[0] != 2 || at.axes[1] != 3) {
+        return make_error(StatusCode::Unsupported, op, "only axes [2,3] are supported (num_axes = %d, first axes %d,%d)", at.num_axes, at.axes[0], at.axes[1]);
+    }
+    if (x.rank != 4) return make_error(StatusCode::InvalidShape, op, "input %s must be rank 4", describe(x).text);
+    y = shape_of({x.dims[0], x.dims[1], 1, 1});
+    return {};
+}
+
 Status reduce_mean(const TensorView& x, const ReduceMeanAttrs& at, const MutableTensorView& y) noexcept {
     static const char* op = "ReduceMean";
     Status st = validate_view(x, op, "input");
     if (!st.ok()) return st;
     st = validate_view(y, op, "output");
     if (!st.ok()) return st;
-    if (at.keepdims != 1) return make_error(StatusCode::Unsupported, op, "keepdims = %d (only 1 is supported)", at.keepdims);
-    if (at.num_axes != 2 || at.axes[0] != 2 || at.axes[1] != 3) {
-        return make_error(StatusCode::Unsupported, op, "only axes [2,3] are supported (num_axes = %d, first axes %d,%d)", at.num_axes, at.axes[0], at.axes[1]);
-    }
-    if (x.shape.rank != 4) return make_error(StatusCode::InvalidShape, op, "input %s must be rank 4", describe(x.shape).text);
-    const Shape expect = shape_of({x.shape.dims[0], x.shape.dims[1], 1, 1});
+    Shape expect;
+    st = reduce_mean_output_shape(x.shape, at, expect);
+    if (!st.ok()) return st;
     if (y.shape != expect) {
         return make_error(StatusCode::ShapeMismatch, op, "output shape %s, expected %s", describe(y.shape).text, describe(expect).text);
     }
@@ -94,20 +111,27 @@ Status reshape(const TensorView& x, const Shape& target, TensorView& out) noexce
     return {};
 }
 
-Status reshape(const TensorView& x, const ReshapeAttrs& at, TensorView& out) noexcept {
+Status reshape_target_shape(const ReshapeAttrs& at, Shape& target) noexcept {
     static const char* op = "Reshape";
     if (at.rank < 1 || at.rank > 4) return make_error(StatusCode::InvalidParameter, op, "target rank %d is not in 1..4", at.rank);
-    u32 dims[4] = {};
+    Shape t;
+    t.rank = static_cast<u32>(at.rank);
     for (int i = 0; i < at.rank; ++i) {
-        if (at.dims[static_cast<std::size_t>(i)] < 1) {
-            return make_error(StatusCode::InvalidParameter, op, "target dimension %d is %d (0 and -1 are not supported)", i, at.dims[static_cast<std::size_t>(i)]);
-        }
-        dims[i] = static_cast<u32>(at.dims[static_cast<std::size_t>(i)]);
+        const int d = at.dims[static_cast<std::size_t>(i)];
+        if (d < 1) return make_error(StatusCode::InvalidParameter, op, "target dimension %d is %d (0 and -1 are not supported)", i, d);
+        t.dims[static_cast<std::size_t>(i)] = static_cast<u32>(d);
     }
+    const Status st = validate_shape(t, op);
+    if (!st.ok()) return st;
+    target = t;
+    return {};
+}
+
+Status reshape(const TensorView& x, const ReshapeAttrs& at, TensorView& out) noexcept {
     Shape target;
-    target.rank = static_cast<u32>(at.rank);
-    for (u32 i = 0; i < target.rank; ++i) target.dims[i] = dims[i];
-    return reshape(x, target, out);  // validates the target shape and the element count
+    const Status st = reshape_target_shape(at, target);
+    if (!st.ok()) return st;
+    return reshape(x, target, out);  // validates the input view and the element count
 }
 
 }  // namespace convrt::runtime

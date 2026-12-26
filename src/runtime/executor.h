@@ -1,0 +1,91 @@
+#pragma once
+// Graph executor: runs a loaded ResNet-18 Model with the Phase 3 reference operators.
+// Design and guarantees: docs/EXECUTOR.md.
+//
+// Ownership and lifetime
+//   * The Model is NOT owned. It must outlive the Executor and stay at the same address (do not move it): the
+//     executor reads its nodes on every run and its constants are views into the Model's weight block.
+//   * The Executor owns one buffer per intermediate tensor, allocated once in create(); run() allocates nothing.
+//   * The input is read from the caller's memory (never copied, never written). It must not overlap executor-owned
+//     storage (e.g. a view of a previous output): that is rejected.
+//   * The output view returned by run() points into executor-owned storage. It is valid until the next run() on the
+//     same Executor (which overwrites it) or until the Executor is destroyed, whichever comes first. A failed run
+//     returns an empty view (null data, rank 0).
+//   * An Executor is not thread-safe; use one per thread (they may share a Model).
+#include <cstddef>
+#include <utility>
+#include <vector>
+
+#include "model/model.h"
+#include "runtime/tensor.h"
+
+namespace convrt::runtime {
+
+struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
+
+class Executor {
+public:
+    Executor() noexcept = default;  // an empty executor: valid() is false and run() fails
+    // Moving transfers the buffers (their addresses, and so every view into them, stay valid); the moved-from
+    // executor becomes empty (valid() is false) rather than keeping a pointer to buffers it no longer owns.
+    Executor(Executor&& other) noexcept { *this = std::move(other); }
+    Executor& operator=(Executor&& other) noexcept {
+        if (this != &other) {
+            model_ = other.model_;
+            input_shape_ = other.input_shape_;
+            output_shape_ = other.output_shape_;
+            input_id_ = other.input_id_;
+            output_id_ = other.output_id_;
+            storage_bytes_ = other.storage_bytes_;
+            shapes_ = std::move(other.shapes_);
+            storage_ = std::move(other.storage_);
+            views_ = std::move(other.views_);
+            other.model_ = nullptr;
+            other.input_shape_ = other.output_shape_ = Shape{};
+            other.storage_bytes_ = 0;
+            other.shapes_.clear();
+            other.storage_.clear();
+            other.views_.clear();
+        }
+        return *this;
+    }
+    Executor(const Executor&) = delete;
+    Executor& operator=(const Executor&) = delete;
+
+    // Validates the whole graph (tensor references, kinds, every node's attributes and output shape) and allocates
+    // all intermediate storage. Nothing is executed. On failure `out` is left unchanged.
+    static Status create(const model::Model& model, Executor& out) noexcept;
+
+    bool valid() const noexcept { return model_ != nullptr; }
+    const Shape& input_shape() const noexcept { return input_shape_; }
+    const Shape& output_shape() const noexcept { return output_shape_; }
+    std::size_t node_count() const noexcept { return model_ != nullptr ? model_->nodes().size() : 0; }
+    // Bytes of intermediate storage owned by this executor.
+    std::uint64_t storage_bytes() const noexcept { return storage_bytes_; }
+
+    // Executes every node in order. `input` must have exactly input_shape(). On success `output` views the logits
+    // (see the lifetime rules above); on failure `output` is reset to an empty view and the Status carries the node
+    // index, operator and tensor id of the first failure together with the operator's own error code.
+    Status run(const TensorView& input, TensorView& output) noexcept;
+
+private:
+    friend struct ExecutorInspector;
+
+    Status build(const model::Model& model);
+    Status execute_node(const model::NodeInfo& node) noexcept;
+
+    const model::Model* model_ = nullptr;
+    Shape input_shape_, output_shape_;
+    model::u32 input_id_ = 0, output_id_ = 0;
+    std::uint64_t storage_bytes_ = 0;
+    std::vector<Shape> shapes_;                 // declared shape of every tensor id
+    std::vector<std::vector<float>> storage_;   // owned buffer per tensor id (empty for input, constants, Reshape outputs)
+    std::vector<TensorView> views_;             // where each tensor's data lives right now (reset per run)
+};
+
+namespace detail {
+// Byte size of `count` floats, failing instead of wrapping. Exposed for tests.
+Status checked_float_bytes(std::uint64_t count, std::uint64_t& bytes) noexcept;
+}  // namespace detail
+
+}  // namespace convrt::runtime

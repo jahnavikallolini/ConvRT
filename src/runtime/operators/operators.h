@@ -23,6 +23,14 @@ Status conv_output_shape(const Shape& x, const Shape& w, const model::ConvAttrs&
 // Same formula for pooling; channels are preserved.
 Status maxpool_output_shape(const Shape& x, const model::MaxPoolAttrs& a, Shape& y) noexcept;
 
+// Result shapes and attribute/shape checks of the remaining operators, usable without any data (the graph executor
+// validates every node with these before running anything). The operators themselves call the same functions.
+Status gemm_output_shape(const Shape& a, const Shape& b, const Shape& c, const model::GemmAttrs& attrs, Shape& y) noexcept;
+Status reduce_mean_output_shape(const Shape& x, const model::ReduceMeanAttrs& attrs, Shape& y) noexcept;
+// Target shape of a Reshape from its attributes (rank 1..4, dims >= 1); the element count is checked against the input
+// by reshape().
+Status reshape_target_shape(const model::ReshapeAttrs& attrs, Shape& target) noexcept;
+
 // y = cross-correlation(x, w) + bias (ONNX Conv, group = 1). x [N,Cin,H,W], w [Cout,Cin,Kh,Kw], bias [Cout].
 Status conv(const TensorView& x, const TensorView& w, const TensorView& bias, const model::ConvAttrs& attrs,
             const MutableTensorView& y) noexcept;

@@ -1,0 +1,288 @@
+#include "runtime/executor.h"
+
+#include <new>
+#include <variant>
+
+#include "runtime/model_bridge.h"
+#include "runtime/operators/operators.h"
+
+namespace convrt::runtime {
+
+namespace cm = convrt::model;
+
+namespace detail {
+Status checked_float_bytes(std::uint64_t count, std::uint64_t& bytes) noexcept {
+    if (count > UINT64_MAX / sizeof(float) || count * sizeof(float) > static_cast<std::uint64_t>(SIZE_MAX)) {
+        return make_error(StatusCode::InvalidShape, "Executor", "%llu elements do not fit in a byte count", static_cast<unsigned long long>(count));
+    }
+    bytes = count * sizeof(float);
+    return {};
+}
+}  // namespace detail
+
+namespace {
+
+constexpr const char* kOp = "Executor";
+
+template <class A>
+const A* attrs_of(const cm::NodeInfo& nd) noexcept {
+    return std::get_if<A>(&nd.attrs);
+}
+
+// Prefix an operator/validation error with where it happened; the error code is preserved.
+Status in_node(const Status& st, const cm::NodeInfo& nd) noexcept {
+    return make_error(st.code, kOp, "node %u (%s, output tensor %u): %s", nd.index, to_string(nd.op), nd.output, st.message);
+}
+
+// Result shape of one node from the declared shapes of its inputs; also checks the attributes the operator supports.
+Status infer_shape(const cm::NodeInfo& nd, const std::vector<Shape>& shapes, Shape& out) noexcept {
+    const Shape& x = shapes[nd.inputs[0]];
+    switch (nd.op) {
+        case cm::OpType::Conv: {
+            const auto* a = attrs_of<cm::ConvAttrs>(nd);
+            if (a == nullptr) break;
+            const Shape& w = shapes[nd.inputs[1]];
+            const Status st = conv_output_shape(x, w, *a, out);
+            if (!st.ok()) return st;
+            if (shapes[nd.inputs[2]] != shape_of({w.dims[0]})) {
+                return make_error(StatusCode::ShapeMismatch, "Conv", "bias %s must be [%u]", describe(shapes[nd.inputs[2]]).text, w.dims[0]);
+            }
+            return {};
+        }
+        case cm::OpType::Relu:
+            out = x;
+            return {};
+        case cm::OpType::Add:
+            if (x != shapes[nd.inputs[1]]) {
+                return make_error(StatusCode::ShapeMismatch, "Add", "shapes %s and %s differ", describe(x).text, describe(shapes[nd.inputs[1]]).text);
+            }
+            out = x;
+            return {};
+        case cm::OpType::MaxPool: {
+            const auto* a = attrs_of<cm::MaxPoolAttrs>(nd);
+            if (a == nullptr) break;
+            return maxpool_output_shape(x, *a, out);
+        }
+        case cm::OpType::Gemm: {
+            const auto* a = attrs_of<cm::GemmAttrs>(nd);
+            if (a == nullptr) break;
+            return gemm_output_shape(x, shapes[nd.inputs[1]], shapes[nd.inputs[2]], *a, out);
+        }
+        case cm::OpType::ReduceMean: {
+            const auto* a = attrs_of<cm::ReduceMeanAttrs>(nd);
+            if (a == nullptr) break;
+            return reduce_mean_output_shape(x, *a, out);
+        }
+        case cm::OpType::Reshape: {
+            const auto* a = attrs_of<cm::ReshapeAttrs>(nd);
+            if (a == nullptr) break;
+            const Status st = reshape_target_shape(*a, out);
+            if (!st.ok()) return st;
+            u64 in_n = 0, out_n = 0;
+            element_count(x, in_n);
+            element_count(out, out_n);
+            if (in_n != out_n) {
+                return make_error(StatusCode::ShapeMismatch, "Reshape", "target %s changes the element count of %s", describe(out).text, describe(x).text);
+            }
+            return {};
+        }
+    }
+    return make_error(StatusCode::Unsupported, kOp, "unsupported operator or attribute type");
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------ construction
+Status Executor::create(const cm::Model& model, Executor& out) noexcept {
+    try {
+        Executor e;
+        const Status st = e.build(model);
+        if (!st.ok()) return st;
+        out = std::move(e);
+        return {};
+    } catch (const std::bad_alloc&) {
+        return make_error(StatusCode::OutOfMemory, kOp, "out of memory while allocating intermediate storage");
+    } catch (...) {
+        return make_error(StatusCode::Unsupported, kOp, "unexpected failure while building the executor");
+    }
+}
+
+Status Executor::build(const cm::Model& m) {
+    if (m.empty() || m.nodes().empty()) {
+        return make_error(StatusCode::InvalidParameter, kOp, "model is empty (default-constructed or moved-from)");
+    }
+    const auto& tensors = m.tensors();
+    const std::size_t n = tensors.size();
+    model_ = nullptr;  // only set once everything below has succeeded
+
+    shapes_.assign(n, Shape{});
+    views_.assign(n, TensorView{});
+    storage_.assign(n, std::vector<float>{});
+    for (std::size_t id = 0; id < n; ++id) {
+        shapes_[id] = shape_of_tensor(tensors[id]);
+        const Status st = validate_shape(shapes_[id], kOp);
+        if (!st.ok()) return make_error(st.code, kOp, "tensor %zu: %s", id, st.message);
+    }
+
+    input_id_ = m.input_tensor_id();
+    output_id_ = m.output_tensor_id();
+    if (input_id_ >= n || output_id_ >= n || input_id_ == output_id_ ||
+        tensors[input_id_].kind != cm::TensorKind::GraphInput || tensors[output_id_].kind != cm::TensorKind::GraphOutput) {
+        return make_error(StatusCode::InvalidParameter, kOp, "model input/output tensor ids are not a GRAPH_INPUT/GRAPH_OUTPUT pair");
+    }
+    input_shape_ = shapes_[input_id_];
+    output_shape_ = shapes_[output_id_];
+
+    // Constants are views into the model's weight block, resolved once and never copied.
+    std::vector<char> defined(n, 0);
+    defined[input_id_] = 1;
+    for (std::size_t id = 0; id < n; ++id) {
+        if (tensors[id].kind != cm::TensorKind::Constant) continue;
+        const Status st = weight_view(m, static_cast<cm::u32>(id), views_[id]);
+        if (!st.ok()) return st;
+        defined[id] = 1;
+    }
+
+    // Walk the nodes in file order (the format guarantees topological order); check every reference and shape and
+    // allocate each node's output, so that run() can neither discover a structural problem nor allocate.
+    std::uint64_t total_bytes = 0;
+    for (const cm::NodeInfo& nd : m.nodes()) {
+        static constexpr cm::u32 kArity[8] = {0, 3, 1, 2, 1, 3, 1, 1};  // by OpType: Conv 3, Relu 1, Add 2, MaxPool 1, Gemm 3, ReduceMean 1, Reshape 1
+        const auto op_index = static_cast<cm::u32>(nd.op);
+        if (op_index < 1 || op_index > 7 || nd.num_inputs != kArity[op_index]) {
+            return in_node(make_error(StatusCode::InvalidParameter, kOp, "wrong input count %u for this operator", nd.num_inputs), nd);
+        }
+        for (cm::u32 i = 0; i < nd.num_inputs; ++i) {
+            const cm::u32 id = nd.inputs[i];
+            if (id >= n || !defined[id]) {
+                return in_node(make_error(StatusCode::InvalidParameter, kOp, "input %u (tensor %u) is missing or not produced by an earlier node", i, id), nd);
+            }
+        }
+        if (nd.output >= n || defined[nd.output] || (tensors[nd.output].kind != cm::TensorKind::Intermediate &&
+                                                       tensors[nd.output].kind != cm::TensorKind::GraphOutput)) {
+            return in_node(make_error(StatusCode::InvalidParameter, kOp, "output tensor is invalid or already produced"), nd);
+        }
+        Shape expect;
+        Status st = infer_shape(nd, shapes_, expect);
+        if (!st.ok()) return in_node(st, nd);
+        if (expect != shapes_[nd.output]) {
+            return in_node(make_error(StatusCode::ShapeMismatch, kOp, "operator produces %s but the model declares %s", describe(expect).text,
+                                      describe(shapes_[nd.output]).text), nd);
+        }
+        if (nd.op != cm::OpType::Reshape) {  // Reshape outputs alias their input and need no storage
+            u64 count = 0, bytes = 0;
+            element_count(shapes_[nd.output], count);
+            st = detail::checked_float_bytes(count, bytes);
+            if (!st.ok()) return in_node(st, nd);
+            if (bytes > UINT64_MAX - total_bytes) return in_node(make_error(StatusCode::InvalidShape, kOp, "total storage size overflows"), nd);
+            total_bytes += bytes;
+            storage_[nd.output].assign(static_cast<std::size_t>(count), 0.0f);  // may throw bad_alloc: handled in create()
+        }
+        defined[nd.output] = 1;
+    }
+    for (std::size_t id = 0; id < n; ++id) {
+        if (!defined[id]) return make_error(StatusCode::InvalidParameter, kOp, "tensor %zu is never produced", id);
+    }
+    storage_bytes_ = total_bytes;
+    model_ = &m;
+    return {};
+}
+
+// ------------------------------------------------------------------------------------ execution
+Status Executor::run(const TensorView& input, TensorView& output) noexcept {
+    output = TensorView{};
+    if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
+
+    Status st = validate_view(input, kOp, "input");
+    if (!st.ok()) return st;
+    if (input.shape != input_shape_) {
+        return make_error(StatusCode::ShapeMismatch, kOp, "input shape %s, the model requires %s", describe(input.shape).text, describe(input_shape_).text);
+    }
+    for (const auto& buf : storage_) {  // feeding a view of a previous result back in would let the run overwrite its own input
+        if (!buf.empty() && ranges_overlap(input.data, input.count, buf.data(), buf.size())) {
+            return make_error(StatusCode::Aliasing, kOp, "input overlaps executor-owned storage (e.g. a previous output)");
+        }
+    }
+
+    // Forget everything from the previous run except the constants, so no stale tensor can be consumed.
+    const auto& tensors = model_->tensors();
+    for (std::size_t id = 0; id < views_.size(); ++id) {
+        if (tensors[id].kind != cm::TensorKind::Constant) views_[id] = TensorView{};
+    }
+    views_[input_id_] = input;
+
+    for (const cm::NodeInfo& nd : model_->nodes()) {
+        st = execute_node(nd);
+        if (!st.ok()) {
+            for (std::size_t id = 0; id < views_.size(); ++id) {
+                if (tensors[id].kind != cm::TensorKind::Constant) views_[id] = TensorView{};
+            }
+            return st;
+        }
+    }
+    if (views_[output_id_].data == nullptr) return make_error(StatusCode::InvalidParameter, kOp, "the graph output was not produced");
+    output = views_[output_id_];
+    return {};
+}
+
+Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
+    TensorView in[3];
+    for (cm::u32 i = 0; i < nd.num_inputs; ++i) {
+        in[i] = views_[nd.inputs[i]];
+        if (in[i].data == nullptr) {
+            return in_node(make_error(StatusCode::NullPointer, kOp, "input %u (tensor %u) has no data", i, nd.inputs[i]), nd);
+        }
+    }
+
+    if (nd.op == cm::OpType::Reshape) {  // zero-copy: the result is a new view of the input's storage
+        const auto* a = attrs_of<cm::ReshapeAttrs>(nd);
+        if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
+        TensorView v;
+        const Status st = reshape(in[0], *a, v);
+        if (!st.ok()) return in_node(st, nd);
+        if (v.shape != shapes_[nd.output]) return in_node(make_error(StatusCode::ShapeMismatch, kOp, "reshape result differs from the declared shape"), nd);
+        views_[nd.output] = v;
+        return {};
+    }
+
+    std::vector<float>& buf = storage_[nd.output];
+    u64 count = 0;
+    element_count(shapes_[nd.output], count);
+    if (buf.size() != count) return in_node(make_error(StatusCode::InvalidShape, kOp, "storage holds %zu elements but the shape needs %llu", buf.size(), static_cast<unsigned long long>(count)), nd);
+    const MutableTensorView y{buf.data(), shapes_[nd.output], count};
+    Status st;
+    switch (nd.op) {
+        case cm::OpType::Conv: {
+            const auto* a = attrs_of<cm::ConvAttrs>(nd);
+            if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
+            st = conv(in[0], in[1], in[2], *a, y);
+            break;
+        }
+        case cm::OpType::Relu: st = relu(in[0], y); break;
+        case cm::OpType::Add: st = add(in[0], in[1], y); break;
+        case cm::OpType::MaxPool: {
+            const auto* a = attrs_of<cm::MaxPoolAttrs>(nd);
+            if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
+            st = maxpool(in[0], *a, y);
+            break;
+        }
+        case cm::OpType::Gemm: {
+            const auto* a = attrs_of<cm::GemmAttrs>(nd);
+            if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
+            st = gemm(in[0], in[1], in[2], *a, y);
+            break;
+        }
+        case cm::OpType::ReduceMean: {
+            const auto* a = attrs_of<cm::ReduceMeanAttrs>(nd);
+            if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
+            st = reduce_mean(in[0], *a, y);
+            break;
+        }
+        default: return in_node(make_error(StatusCode::Unsupported, kOp, "unsupported operator"), nd);
+    }
+    if (!st.ok()) return in_node(st, nd);
+    views_[nd.output] = TensorView{buf.data(), shapes_[nd.output], count};
+    return {};
+}
+
+}  // namespace convrt::runtime

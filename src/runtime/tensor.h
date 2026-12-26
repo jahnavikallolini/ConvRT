@@ -34,6 +34,7 @@ enum class StatusCode {
     InvalidParameter,  // attribute outside what the operator supports (stride 0, group 2, ...)
     Unsupported,       // valid ONNX-style request that this reference runtime does not implement
     Aliasing,          // output memory overlaps an input in a way the operator forbids
+    OutOfMemory,       // storage allocation failed (executor)
 };
 
 struct Status {

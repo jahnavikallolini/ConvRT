@@ -1,0 +1,502 @@
+// Tests for the production graph executor (Phase 4).
+//
+// Usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>
+// Everything runs through convrt::runtime::Executor from src/runtime; there is no test-side dispatcher. Intermediate
+// stage tensors are observed through ExecutorInspector (a test-only friend defined below), not through a public API.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "model/loader.h"
+#include "runtime/executor.h"
+#include "npy_reader.h"
+
+using namespace convrt::runtime;
+namespace cm = convrt::model;
+using Vec = std::vector<float>;
+
+// ---------------------------------------------------------------- test-only access to executor internals
+namespace convrt::runtime {
+struct ExecutorInspector {
+    static TensorView view(const Executor& e, u32 id) { return id < e.views_.size() ? e.views_[id] : TensorView{}; }
+    static Shape& declared_shape(Executor& e, u32 id) { return e.shapes_[id]; }
+    static const std::vector<std::vector<float>>& storage(const Executor& e) { return e.storage_; }
+};
+}  // namespace convrt::runtime
+
+// ---------------------------------------------------------------- framework
+static int g_checks = 0, g_failures = 0, g_groups = 0;
+static std::string g_current;
+
+#define CHECK(cond)                                                                         \
+    do {                                                                                    \
+        ++g_checks;                                                                         \
+        if (!(cond)) {                                                                      \
+            ++g_failures;                                                                   \
+            std::printf("  FAIL [%s] line %d: %s\n", g_current.c_str(), __LINE__, #cond); \
+        }                                                                                   \
+    } while (0)
+
+static void expect_ok(const Status& s, int line) {
+    ++g_checks;
+    if (!s.ok()) {
+        ++g_failures;
+        std::printf("  FAIL [%s] line %d: unexpected error '%s'\n", g_current.c_str(), line, s.what());
+    }
+}
+#define EXPECT_OK(expr) expect_ok((expr), __LINE__)
+
+static void expect_error(const Status& s, StatusCode code, const char* text, int line) {
+    ++g_checks;
+    if (s.ok() || s.code != code || std::strstr(s.what(), text) == nullptr) {
+        ++g_failures;
+        std::printf("  FAIL [%s] line %d: expected %s containing '%s', got %s '%s'\n", g_current.c_str(), line, to_string(code), text,
+                    to_string(s.code), s.what());
+    }
+}
+#define EXPECT_ERROR(expr, code, text) expect_error((expr), (code), (text), __LINE__)
+
+// ---------------------------------------------------------------- shared state
+static std::string g_model_path, g_ref_dir, g_img_dir;
+static cm::LoadResult g_load;  // the official model, loaded once; the model outlives every executor below
+
+static const cm::Model& model() { return *g_load.model; }
+
+static Shape S(std::initializer_list<u32> d) {
+    Shape s;
+    if (!make_shape(d, s).ok()) std::printf("test bug: bad shape\n");
+    return s;
+}
+static TensorView view_of(const Vec& v, const Shape& s) {
+    TensorView t;
+    if (!make_view(v.data(), s, t).ok()) std::printf("test bug: bad view\n");
+    return t;
+}
+static Vec copy_of(const TensorView& v) { return Vec(v.data, v.data + v.count); }
+static bool bits_equal(const Vec& a, const Vec& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0; }
+
+struct Err { double max_abs, mean_abs; };
+static Err error_of(const float* got, const Vec& want) {
+    double mx = 0, sum = 0;
+    for (size_t i = 0; i < want.size(); ++i) {
+        double d = std::fabs(static_cast<double>(got[i]) - static_cast<double>(want[i]));
+        if (std::isnan(d)) d = INFINITY;  // std::max(mx, NaN) would silently keep mx: a NaN result must never look accurate
+        mx = std::max(mx, d);
+        sum += d;
+    }
+    return {mx, sum / static_cast<double>(want.size())};
+}
+static size_t argmax(const float* p, size_t n) { return static_cast<size_t>(std::max_element(p, p + n) - p); }
+
+static Shape input_shape() { return S({1, 3, 224, 224}); }
+
+// Reference inputs/outputs are loaded lazily and cached.
+struct Case { Vec input, logits; };
+static bool load_case(const std::string& in_path, const std::string& logits_path, Case& c) {
+    Npy in, lg;
+    if (!read_npy(in_path, in) || !read_npy(logits_path, lg)) return false;
+    c.input = in.data;
+    c.logits = lg.data;
+    return in.data.size() == 150528 && lg.data.size() == 1000;
+}
+static Case g_seed[3];
+static bool g_have_seed[3] = {};
+
+// Tensor ids of the stages (docs/CVRT_FORMAT.md section 11.1: node k produces tensor 43+k).
+enum : u32 { kStemRelu = 44, kStemPool = 45, kLayer1 = 55, kLayer2 = 66, kLayer3 = 77, kLayer4 = 88, kAvgPool = 89, kFlatten = 90, kLogits = 91 };
+
+// ---------------------------------------------------------------- A. construction
+static void test_construction() {
+    Executor ex;
+    CHECK(!ex.valid() && ex.node_count() == 0);
+    EXPECT_OK(Executor::create(model(), ex));
+    CHECK(ex.valid());
+    CHECK(ex.node_count() == 49);
+    CHECK(ex.input_shape() == input_shape());
+    CHECK(ex.output_shape() == S({1, 1000}));
+    // 23 MB of activations (no buffer for the Reshape output, constants and the input)
+    CHECK(ex.storage_bytes() > 20u * 1024 * 1024 && ex.storage_bytes() < 40u * 1024 * 1024);
+    u64 expect_bytes = 0;
+    for (const cm::TensorInfo& t : model().tensors()) {
+        if ((t.kind == cm::TensorKind::Intermediate || t.kind == cm::TensorKind::GraphOutput) && t.id != kFlatten) expect_bytes += u64{t.num_elements} * 4;
+    }
+    CHECK(ex.storage_bytes() == expect_bytes);
+
+    // the comparison helper itself: NaN and Inf must register as an infinite error (regression: NaN used to be ignored)
+    {
+        const Vec ref(4, 1.0f);
+        const float bad[4] = {1.0f, std::nanf(""), 1.0f, 1.0f};
+        const float inf[4] = {1.0f, 1.0f, INFINITY, 1.0f};
+        const float good[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        CHECK(std::isinf(error_of(bad, ref).max_abs) && std::isinf(error_of(inf, ref).max_abs) && error_of(good, ref).max_abs == 0.0);
+    }
+    // an executor that was never created refuses to run and returns no view
+    Executor blank;
+    Vec in(150528, 0.0f);
+    TensorView out = view_of(in, input_shape());
+    EXPECT_ERROR(blank.run(view_of(in, input_shape()), out), StatusCode::InvalidParameter, "not initialised");
+    CHECK(out.data == nullptr);
+
+    // a moved-from Model is empty: create() must refuse it and leave the target untouched
+    cm::LoadResult r2 = cm::load_model(g_model_path);
+    CHECK(r2.ok());
+    if (r2.ok()) {
+        cm::Model moved = std::move(*r2.model);
+        Executor target;
+        EXPECT_ERROR(Executor::create(*r2.model, target), StatusCode::InvalidParameter, "empty");
+        CHECK(!target.valid());
+        EXPECT_OK(Executor::create(moved, target));  // the destination of the move is a fine model
+        CHECK(target.valid());
+    }
+    // a failed create() on an already-working executor leaves it completely unchanged and usable
+    if (g_have_seed[0]) {
+        cm::LoadResult r3 = cm::load_model(g_model_path);
+        CHECK(r3.ok());
+        if (r3.ok()) {
+            cm::Model gone = std::move(*r3.model);
+            const u64 bytes_before = ex.storage_bytes();
+            EXPECT_ERROR(Executor::create(*r3.model, ex), StatusCode::InvalidParameter, "empty");
+            CHECK(ex.valid() && ex.storage_bytes() == bytes_before && ex.node_count() == 49);
+            TensorView o;
+            EXPECT_OK(ex.run(view_of(g_seed[0].input, input_shape()), o));
+            CHECK(error_of(o.data, g_seed[0].logits).max_abs < 1e-3);
+        }
+    }
+    // move semantics of the executor itself: buffers (and the constant views) survive the move
+    Executor moved_ex = std::move(ex);
+    CHECK(moved_ex.valid() && !ex.valid() && ex.node_count() == 0);
+    {
+        TensorView o;
+        EXPECT_ERROR(ex.run(view_of(in, input_shape()), o), StatusCode::InvalidParameter, "not initialised");  // moved-from: clean refusal
+        CHECK(o.data == nullptr);
+    }
+    static_assert(!std::is_copy_constructible_v<Executor>, "Executor must be move-only");
+    const auto& c = g_seed[0];
+    if (g_have_seed[0]) {
+        TensorView o;
+        EXPECT_OK(moved_ex.run(view_of(c.input, input_shape()), o));
+        CHECK(error_of(o.data, c.logits).max_abs < 1e-3);
+    }
+    // helper: byte-count overflow is detected, not wrapped
+    u64 bytes = 0;
+    EXPECT_OK(detail::checked_float_bytes(1000, bytes));
+    CHECK(bytes == 4000);
+    EXPECT_ERROR(detail::checked_float_bytes(UINT64_MAX, bytes), StatusCode::InvalidShape, "byte count");
+    EXPECT_ERROR(detail::checked_float_bytes(UINT64_MAX / 4 + 1, bytes), StatusCode::InvalidShape, "byte count");
+    EXPECT_OK(detail::checked_float_bytes(UINT64_MAX / 4, bytes));
+    CHECK(bytes == (UINT64_MAX / 4) * 4);
+}
+
+// ---------------------------------------------------------------- B. input validation
+static void test_input_validation() {
+    Executor ex;
+    EXPECT_OK(Executor::create(model(), ex));
+    Vec ok_in(150528, 0.5f);
+    TensorView out;
+
+    const auto fails = [&](const TensorView& v, StatusCode code, const char* text, int line) {
+        out = view_of(ok_in, input_shape());  // pre-set so we can see the executor reset it
+        expect_error(ex.run(v, out), code, text, line);
+        ++g_checks;
+        if (out.data != nullptr || out.shape.rank != 0) { ++g_failures; std::printf("  FAIL [%s] line %d: failed run returned a view\n", g_current.c_str(), line); }
+    };
+    Vec rank3(150528), wrong_hw(1 * 3 * 224 * 225), batch2(2 * 3 * 224 * 224), small(10);
+    fails(view_of(rank3, S({3, 224, 224})), StatusCode::ShapeMismatch, "[3,224,224]", __LINE__);
+    fails(view_of(wrong_hw, S({1, 3, 224, 225})), StatusCode::ShapeMismatch, "the model requires [1,3,224,224]", __LINE__);
+    fails(view_of(batch2, S({2, 3, 224, 224})), StatusCode::ShapeMismatch, "[2,3,224,224]", __LINE__);
+    fails(view_of(small, S({10})), StatusCode::ShapeMismatch, "input shape", __LINE__);
+    fails(TensorView{nullptr, input_shape(), 150528}, StatusCode::NullPointer, "null", __LINE__);
+    fails(TensorView{ok_in.data(), input_shape(), 150527}, StatusCode::InvalidShape, "element count", __LINE__);
+    Shape zero = input_shape();
+    zero.dims[2] = 0;
+    fails(TensorView{ok_in.data(), zero, 0}, StatusCode::InvalidShape, "zero", __LINE__);
+    fails(TensorView{}, StatusCode::InvalidShape, "input", __LINE__);
+
+    // an input that is a view of the executor's own storage (e.g. a previous result) is refused
+    EXPECT_OK(ex.run(view_of(ok_in, input_shape()), out));
+    const TensorView prev = out;
+    const TensorView stem = ExecutorInspector::view(ex, 43);  // 802816 floats, large enough to carry a fake input
+    CHECK(stem.data != nullptr);
+    fails(TensorView{stem.data, input_shape(), 150528}, StatusCode::Aliasing, "executor-owned storage", __LINE__);
+    fails(TensorView{prev.data, S({1, 1000}), 1000}, StatusCode::ShapeMismatch, "[1,1000]", __LINE__);
+
+    // after every failure the executor still works
+    EXPECT_OK(ex.run(view_of(ok_in, input_shape()), out));
+    CHECK(out.data != nullptr && out.shape == S({1, 1000}));
+}
+
+// ---------------------------------------------------------------- C. numerics through the production executor
+static void test_full_network() {
+    CHECK(g_have_seed[0]);
+    if (!g_have_seed[0]) return;
+    Executor ex;
+    EXPECT_OK(Executor::create(model(), ex));
+    TensorView out;
+    EXPECT_OK(ex.run(view_of(g_seed[0].input, input_shape()), out));
+    CHECK(out.shape == S({1, 1000}) && out.count == 1000);
+    CHECK(out.data == ExecutorInspector::view(ex, kLogits).data);
+
+    struct Stage { const char* name; u32 id; const char* file; double tol; };
+    const Stage stages[] = {
+        {"stem_relu", kStemRelu, "stem_relu", 1e-4},   {"stem_maxpool", kStemPool, "stem_maxpool", 1e-4},
+        {"layer1", kLayer1, "layer1", 1e-4},           {"layer2", kLayer2, "layer2", 1e-4},
+        {"layer3", kLayer3, "layer3", 1e-4},           {"layer4", kLayer4, "layer4", 1e-4},
+        {"avgpool", kAvgPool, "avgpool", 1e-4},
+    };
+    for (const Stage& st : stages) {
+        Npy ref;
+        const bool ok = read_npy(g_ref_dir + "/ref_0/" + st.file + ".npy", ref);
+        CHECK(ok);
+        if (!ok) continue;
+        const TensorView v = ExecutorInspector::view(ex, st.id);
+        CHECK(v.data != nullptr && v.count == ref.data.size());
+        if (v.data == nullptr || v.count != ref.data.size()) continue;
+        const Err e = error_of(v.data, ref.data);
+        std::printf("  seed 0 %-13s max abs %.3e  mean abs %.3e\n", st.name, e.max_abs, e.mean_abs);
+        CHECK(e.max_abs < st.tol);
+    }
+    const Err le = error_of(out.data, g_seed[0].logits);
+    std::printf("  seed 0 %-13s max abs %.3e  mean abs %.3e\n", "logits", le.max_abs, le.mean_abs);
+    CHECK(le.max_abs < 1e-3);
+    CHECK(argmax(out.data, 1000) == argmax(g_seed[0].logits.data(), 1000));
+    bool finite = true;
+    for (u64 i = 0; i < out.count; ++i) finite = finite && std::isfinite(out.data[i]);
+    CHECK(finite);
+
+    // other seeds (the tracked N(0,1) inputs 1 and 2)
+    for (int s = 1; s <= 2; ++s) {
+        CHECK(g_have_seed[s]);
+        if (!g_have_seed[s]) continue;
+        TensorView o;
+        EXPECT_OK(ex.run(view_of(g_seed[s].input, input_shape()), o));
+        const Err e = error_of(o.data, g_seed[s].logits);
+        std::printf("  seed %d logits max abs %.3e  mean abs %.3e\n", s, e.max_abs, e.mean_abs);
+        CHECK(e.max_abs < 1e-3 && argmax(o.data, 1000) == argmax(g_seed[s].logits.data(), 1000));
+    }
+}
+
+static void test_real_images() {
+    Executor ex;
+    EXPECT_OK(Executor::create(model(), ex));
+    double worst = 0, mean_sum = 0;
+    int top1 = 0, n = 0;
+#ifdef NDEBUG
+    const int n_images = 10;
+#else
+    const int n_images = 3;  // unoptimised scalar kernels take ~15 s per image; the full set runs in Release
+#endif
+    for (int i = 0; i < n_images; ++i) {
+        char idx[8];
+        std::snprintf(idx, sizeof idx, "%02d", i);
+        Case c;
+        const bool ok = load_case(g_img_dir + "/input_" + idx + ".npy", g_img_dir + "/logits_" + idx + ".npy", c);
+        CHECK(ok);
+        if (!ok) continue;
+        TensorView o;
+        EXPECT_OK(ex.run(view_of(c.input, input_shape()), o));
+        const Err e = error_of(o.data, c.logits);
+        worst = std::max(worst, e.max_abs);
+        mean_sum += e.mean_abs;
+        top1 += argmax(o.data, 1000) == argmax(c.logits.data(), 1000);
+        ++n;
+    }
+    std::printf("  %d real images: worst max abs %.3e, mean of mean abs %.3e, top-1 agreement %d/%d\n", n, worst, n ? mean_sum / n : 0.0, top1, n);
+    CHECK(n == n_images && worst < 1e-3 && top1 == n);
+}
+
+// ---------------------------------------------------------------- D/E. repeated execution, input immutability
+static void test_repeated_execution() {
+    CHECK(g_have_seed[0] && g_have_seed[1]);
+    if (!g_have_seed[0] || !g_have_seed[1]) return;
+    Executor ex;
+    EXPECT_OK(Executor::create(model(), ex));
+    const Vec in0 = g_seed[0].input, in1 = g_seed[1].input;
+    Vec in0_work = in0;  // what the executor reads; compared with the pristine copy afterwards
+
+    TensorView a, b, c, d;
+    EXPECT_OK(ex.run(view_of(in0_work, input_shape()), a));
+    const Vec first = copy_of(a);
+    const Vec stage_first = copy_of(ExecutorInspector::view(ex, kLayer2));
+    CHECK(bits_equal(in0_work, in0));  // input untouched
+
+    EXPECT_OK(ex.run(view_of(in0_work, input_shape()), b));  // identical input: bit-identical result, same storage
+    CHECK(b.data == a.data && bits_equal(copy_of(b), first));
+    CHECK(bits_equal(copy_of(ExecutorInspector::view(ex, kLayer2)), stage_first));
+
+    Vec in1_work = in1;
+    EXPECT_OK(ex.run(view_of(in1_work, input_shape()), c));  // different input: different logits, matching PyTorch for seed 1
+    CHECK(c.data == a.data);  // documented: the view is the executor's one output buffer
+    CHECK(!bits_equal(copy_of(c), first));
+    CHECK(error_of(c.data, g_seed[1].logits).max_abs < 1e-3);
+    CHECK(bits_equal(in1_work, in1));
+    CHECK(!bits_equal(copy_of(ExecutorInspector::view(ex, kLayer2)), stage_first));  // intermediates were recomputed
+
+    EXPECT_OK(ex.run(view_of(in0_work, input_shape()), d));  // back to the first input: no contamination by seed 1
+    CHECK(bits_equal(copy_of(d), first));
+    CHECK(bits_equal(copy_of(ExecutorInspector::view(ex, kLayer2)), stage_first));
+
+    // an independent executor over the same Model computes the same bits (no hidden shared state)
+    Executor other;
+    EXPECT_OK(Executor::create(model(), other));
+    TensorView e;
+    EXPECT_OK(other.run(view_of(in0_work, input_shape()), e));
+    CHECK(e.data != a.data && bits_equal(copy_of(e), first));
+    // interleaving two executors does not disturb either result
+    TensorView f;
+    EXPECT_OK(other.run(view_of(in1_work, input_shape()), f));
+    CHECK(bits_equal(copy_of(d), first));  // d lives in ex's storage and is untouched by `other`
+
+    // lifetime: the view stays readable until the next run (documented), then the same pointer holds the new result
+    const Vec before = copy_of(d);
+    EXPECT_OK(ex.run(view_of(in1_work, input_shape()), c));
+    CHECK(c.data == d.data && !bits_equal(copy_of(d), before));
+}
+
+// ---------------------------------------------------------------- F. storage
+static void test_storage_and_aliasing() {
+    CHECK(g_have_seed[0]);
+    if (!g_have_seed[0]) return;
+    Executor ex;
+    EXPECT_OK(Executor::create(model(), ex));
+    Vec in = g_seed[0].input;
+    TensorView out;
+    EXPECT_OK(ex.run(view_of(in, input_shape()), out));
+
+    // Reshape aliases: tensor 90 (flatten) shares tensor 89's (avgpool) data pointer and has its own shape
+    const TensorView avg = ExecutorInspector::view(ex, kAvgPool), flat = ExecutorInspector::view(ex, kFlatten);
+    CHECK(avg.data != nullptr && flat.data == avg.data);
+    CHECK(avg.shape == S({1, 512, 1, 1}) && flat.shape == S({1, 512}));
+    CHECK(ExecutorInspector::storage(ex)[kFlatten].empty());  // no buffer was allocated for the Reshape output
+
+    // constants are the model's own weight memory, not copies, and are not inside executor storage
+    int constants = 0;
+    for (const cm::TensorInfo& t : model().tensors()) {
+        if (t.kind != cm::TensorKind::Constant) continue;
+        const TensorView v = ExecutorInspector::view(ex, t.id);
+        CHECK(v.data == model().weight_data(t.id));
+        CHECK(ExecutorInspector::storage(ex)[t.id].empty());
+        ++constants;
+    }
+    CHECK(constants == 42);
+
+    // the input is used in place (no copy), and every intermediate lives in its own distinct buffer
+    CHECK(ExecutorInspector::view(ex, 0).data == in.data());
+    const auto& st = ExecutorInspector::storage(ex);
+    int buffers = 0;
+    bool disjoint = true;
+    for (size_t i = 0; i < st.size(); ++i) {
+        if (st[i].empty()) continue;
+        ++buffers;
+        for (size_t j = i + 1; j < st.size(); ++j) {
+            if (!st[j].empty() && ranges_overlap(st[i].data(), st[i].size(), st[j].data(), st[j].size())) disjoint = false;
+        }
+        CHECK(ExecutorInspector::view(ex, static_cast<u32>(i)).data == st[i].data());
+    }
+    CHECK(buffers == 48 && disjoint);  // 49 nodes, 1 of them a Reshape
+    CHECK(out.data == st[kLogits].data());
+    // every intermediate is still alive and correct after the run (lifetime = until the next run)
+    for (u32 id : {u32{kStemRelu}, u32{kLayer1}, u32{kLayer4}}) {
+        const TensorView v = ExecutorInspector::view(ex, id);
+        bool finite = v.data != nullptr;
+        for (u64 i = 0; finite && i < v.count; ++i) finite = std::isfinite(v.data[i]);
+        CHECK(finite);
+    }
+}
+
+// ---------------------------------------------------------------- G. error propagation
+static void test_error_paths() {
+    CHECK(g_have_seed[0]);
+    if (!g_have_seed[0]) return;
+    Executor ex;
+    EXPECT_OK(Executor::create(model(), ex));
+    Vec in = g_seed[0].input;
+    TensorView out;
+    EXPECT_OK(ex.run(view_of(in, input_shape()), out));
+    const Vec good = copy_of(out);
+
+    // Make the executor's idea of node 6's (Add) output shape wrong: the operator must report the failure with its own
+    // code, wrapped with node index, operator name and tensor id, and no output view may escape.
+    Shape& declared = ExecutorInspector::declared_shape(ex, 49);
+    const Shape saved = declared;
+    declared = S({1, 64, 28, 112});  // same element count as [1,64,56,56], so the failure comes from the operator itself
+    const Status add_st = ex.run(view_of(in, input_shape()), out);
+    CHECK(!add_st.ok() && add_st.code == StatusCode::ShapeMismatch && std::strstr(add_st.what(), "node 6 (Add, output tensor 49)") != nullptr &&
+          std::strstr(add_st.what(), "Add: output shape") != nullptr);
+    CHECK(out.data == nullptr);
+    CHECK(ExecutorInspector::view(ex, kLogits).data == nullptr);  // nothing produced is exposed after a failure
+    declared = saved;
+
+    // a conv node: wrong declared output shape is an operator ShapeMismatch with the Conv name in the message
+    Shape& conv_out = ExecutorInspector::declared_shape(ex, 43);
+    const Shape conv_saved = conv_out;
+    conv_out = S({1, 128, 56, 112});  // same element count as [1,64,112,112]
+    const Status st = ex.run(view_of(in, input_shape()), out);
+    CHECK(!st.ok() && st.code == StatusCode::ShapeMismatch && std::strstr(st.what(), "node 0 (Conv, output tensor 43)") != nullptr &&
+          std::strstr(st.what(), "Conv: output shape") != nullptr);
+    CHECK(out.data == nullptr);
+    conv_out = conv_saved;
+
+    // internal inconsistency between a buffer and its declared shape is caught before any operator can write
+    Shape& pool_out = ExecutorInspector::declared_shape(ex, kStemPool);
+    const Shape pool_saved = pool_out;
+    pool_out = S({1, 64, 57, 56});
+    EXPECT_ERROR(ex.run(view_of(in, input_shape()), out), StatusCode::InvalidShape, "node 2 (MaxPool");
+    CHECK(out.data == nullptr);
+    pool_out = pool_saved;
+
+    // Reshape result differing from the declared shape is caught at the node
+    Shape& flat = ExecutorInspector::declared_shape(ex, kFlatten);
+    const Shape flat_saved = flat;
+    flat = S({512, 1});
+    EXPECT_ERROR(ex.run(view_of(in, input_shape()), out), StatusCode::ShapeMismatch, "node 47 (Reshape");
+    flat = flat_saved;
+
+    // and after all of that the executor is fully usable and reproduces the original bits
+    EXPECT_OK(ex.run(view_of(in, input_shape()), out));
+    CHECK(bits_equal(copy_of(out), good));
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::printf("usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>\n");
+        return 2;
+    }
+    g_model_path = argv[1];
+    g_ref_dir = argv[2];
+    g_img_dir = argv[3];
+    g_load = cm::load_model(g_model_path);
+    if (!g_load.ok()) {
+        std::printf("cannot load %s: %s\n", g_model_path.c_str(), g_load.error.describe().c_str());
+        return 2;
+    }
+    for (int s = 0; s < 3; ++s) {
+        g_have_seed[s] = load_case(g_ref_dir + "/input_" + std::to_string(s) + ".npy", g_ref_dir + "/ref_" + std::to_string(s) + "/logits.npy", g_seed[s]);
+        if (!g_have_seed[s]) std::printf("cannot read seed %d reference tensors under %s\n", s, g_ref_dir.c_str());
+    }
+
+    struct Group { const char* name; void (*fn)(); };
+    const Group groups[] = {
+        {"construction", test_construction},
+        {"input validation", test_input_validation},
+        {"full network vs PyTorch", test_full_network},
+        {"real images vs PyTorch", test_real_images},
+        {"repeated execution", test_repeated_execution},
+        {"storage and aliasing", test_storage_and_aliasing},
+        {"error propagation", test_error_paths},
+    };
+    for (const Group& g : groups) {
+        ++g_groups;
+        const int before = g_failures;
+        g_current = g.name;
+        g.fn();
+        std::printf("%-26s %s\n", g.name, g_failures == before ? "ok" : "FAILED");
+    }
+    std::printf("\n%d groups, %d checks, %d failures\n", g_groups, g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

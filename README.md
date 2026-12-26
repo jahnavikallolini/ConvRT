@@ -1,8 +1,8 @@
 # ConvRT
 
 Fixed-shape CPU inference runtime for ResNet-18 (C++17, MSVC, CMake, Ninja).
-Phases 0-3 are in place: scaffolding, model format and loader, tensor views and scalar reference operators.
-There is no graph executor or optimised kernel yet.
+Phases 0-4 are in place: scaffolding, model format and loader, tensor views and scalar reference operators, and a
+graph executor that runs the whole network. There is no optimised kernel yet.
 
 ## Build (from an "x64 Native Tools" / Developer PowerShell prompt, so `cl` is on PATH)
 
@@ -157,3 +157,17 @@ Build and test (from a Developer prompt; the loader and operator tests need `art
 
     cmake --preset debug && cmake --build --preset debug && ctest --preset debug
     build\debug\test_operators.exe artifacts\model\resnet18.cvrt artifacts\reference
+
+## Phase 4: graph executor
+
+`convrt::runtime::Executor` (`src/runtime/executor.{h,cpp}`) runs the complete ResNet-18 graph from a loaded `Model`
+using the Phase 3 reference operators: `Executor::create(model, ex)` validates the whole graph and allocates every
+intermediate buffer once; `ex.run(input, output)` executes the 49 nodes in file order and returns the `[1,1000]` logits
+as a view into executor-owned storage (valid until the next `run()` or destruction). Constants are used in place from the
+Model's weight block, Reshape aliases its input, the caller's input is never copied or written, and failures return a
+`Status` with node/operator/tensor context and an empty output view. Intermediates are plain `std::vector<float>`s: no
+arena, buffer reuse or fusion. Details: [docs/EXECUTOR.md](docs/EXECUTOR.md).
+
+    build\debug\test_executor.exe artifacts\model\resnet18.cvrt artifacts\reference artifacts\real_images
+
+The Debug build runs 3 of the 10 real images (unoptimised scalar kernels are slow); Release runs all 10.

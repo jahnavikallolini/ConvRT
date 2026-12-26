@@ -14,6 +14,7 @@ const char* to_string(StatusCode code) noexcept {
         case StatusCode::InvalidParameter: return "InvalidParameter";
         case StatusCode::Unsupported: return "Unsupported";
         case StatusCode::Aliasing: return "Aliasing";
+        case StatusCode::OutOfMemory: return "OutOfMemory";
     }
     return "Unknown";
 }
