@@ -27,6 +27,15 @@ struct EnvInfo {
     bool fma_usable() const { return cpu_has_fma && os_saves_ymm_state; }
 };
 
+// Lightweight SIMD query (CPUID + XGETBV only; no topology or cache calls). Same logic as probe_environment().
+struct SimdSupport {
+    bool cpu_has_avx2 = false;
+    bool cpu_has_fma = false;
+    bool os_saves_ymm_state = false;
+    bool avx2_usable() const { return cpu_has_avx2 && os_saves_ymm_state; }
+};
+SimdSupport detect_simd_support();
+
 EnvInfo probe_environment();
 std::string format_environment(const EnvInfo& info);
 

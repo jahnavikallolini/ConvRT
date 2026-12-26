@@ -103,6 +103,16 @@ std::string fmt_count(int n) { return n > 0 ? std::to_string(n) : "unknown"; }
 
 }  // namespace
 
+SimdSupport detect_simd_support() {
+    EnvInfo e;
+    detect_simd(e);
+    SimdSupport s;
+    s.cpu_has_avx2 = e.cpu_has_avx2;
+    s.cpu_has_fma = e.cpu_has_fma;
+    s.os_saves_ymm_state = e.os_saves_ymm_state;
+    return s;
+}
+
 EnvInfo probe_environment() {
     EnvInfo e;
     e.cpu_name = read_cpu_brand();

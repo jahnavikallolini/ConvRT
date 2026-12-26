@@ -16,7 +16,8 @@
 
 namespace convrt::runtime {
 
-enum class GemmBackend { RowAxpy, Blocked, PackedBlocked };
+// Avx2Blocked (Phase 8) is the explicit-intrinsics register-tile kernel in gemm_avx2.cpp; optional, never a default (gemm_avx2_dispatch.h).
+enum class GemmBackend { RowAxpy, Blocked, PackedBlocked, Avx2Blocked };
 const char* to_string(GemmBackend b) noexcept;
 
 struct GemmTiles {

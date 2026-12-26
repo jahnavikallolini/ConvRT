@@ -71,11 +71,16 @@ add_library(convrt_runtime STATIC
     src/runtime/operators/conv.cpp
     src/runtime/operators/conv_im2col.cpp
     src/runtime/operators/gemm_blocked.cpp
+    src/runtime/operators/gemm_avx2_dispatch.cpp
+    src/runtime/operators/gemm_avx2.cpp
+    src/runtime/cpu_features.cpp
     src/runtime/operators/relu_add.cpp
     src/runtime/operators/maxpool.cpp
     src/runtime/operators/gemm_reduce_reshape.cpp)
 target_include_directories(convrt_runtime PUBLIC src)
-target_link_libraries(convrt_runtime PUBLIC convrt_model)
+target_link_libraries(convrt_runtime PUBLIC convrt_model convrt_platform)
+# Phase 8: /arch:AVX2 is applied to this ONE source file only. No target or global flag enables AVX2; the dispatcher checks CPU and OS first.
+set_source_files_properties(src/runtime/operators/gemm_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 target_compile_options(convrt_runtime PRIVATE /W4)
 target_compile_definitions(convrt_runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
@@ -140,3 +145,9 @@ add_executable(convrt_interleaved_bench benchmarks/interleaved_bench.cpp)
 target_link_libraries(convrt_interleaved_bench PRIVATE convrt_bench_support convrt_runtime convrt_platform)
 target_compile_options(convrt_interleaved_bench PRIVATE /W4)
 target_compile_definitions(convrt_interleaved_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# Phase 8: tests of the optional AVX2 GEMM (the kernel tests report SKIPPED where the CPU has no AVX2)
+add_executable(test_gemm_avx2 tests/test_gemm_avx2.cpp)
+target_link_libraries(test_gemm_avx2 PRIVATE convrt_runtime)
+target_compile_options(test_gemm_avx2 PRIVATE /W4)
+add_test(NAME gemm_avx2 COMMAND test_gemm_avx2)

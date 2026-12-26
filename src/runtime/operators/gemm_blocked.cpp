@@ -9,6 +9,7 @@ const char* to_string(GemmBackend b) noexcept {
         case GemmBackend::RowAxpy: return "rowaxpy";
         case GemmBackend::Blocked: return "blocked";
         case GemmBackend::PackedBlocked: return "packed";
+        case GemmBackend::Avx2Blocked: return "avx2";
     }
     return "unknown";
 }

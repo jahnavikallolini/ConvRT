@@ -3,6 +3,8 @@
 #include <cstring>
 
 #include "runtime/operators/conv_common.h"
+#include "runtime/cpu_features.h"
+#include "runtime/operators/gemm_avx2_dispatch.h"
 #include "runtime/operators/window.h"
 
 namespace convrt::runtime {
@@ -169,12 +171,16 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
 
     // Everything that can be rejected is rejected before the first write to y.
     const bool packed = gemm.backend == GemmBackend::PackedBlocked;
-    if (gemm.backend != GemmBackend::RowAxpy && !packed && gemm.backend != GemmBackend::Blocked) {
+    if (gemm.backend != GemmBackend::RowAxpy && !packed && gemm.backend != GemmBackend::Blocked && gemm.backend != GemmBackend::Avx2Blocked) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
     }
     if (gemm.backend != GemmBackend::RowAxpy) {
         st = validate_tiles(gemm.tiles);
         if (!st.ok()) return st;
+    }
+    if (gemm.backend == GemmBackend::Avx2Blocked) {  // refuse before the first write if the explicit AVX2 kernel cannot run
+        if (!avx2_supported()) return make_error(StatusCode::Unsupported, kOp, "the AVX2 GEMM needs a CPU and OS with AVX2 and YMM state support");
+        if (gemm.tiles.nr != 8 && gemm.tiles.nr != 16) return make_error(StatusCode::InvalidParameter, kOp, "the AVX2 GEMM needs tile nr 8 or 16, got %u", gemm.tiles.nr);
     }
     if (packed) {
         u64 pneed = 0;
@@ -195,6 +201,7 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
         float* yn = y.data + u64{n} * cout * P;
         switch (gemm.backend) {
             case GemmBackend::Blocked: st = gemm_bias_blocked(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
+            case GemmBackend::Avx2Blocked: st = gemm_bias_avx2(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             case GemmBackend::PackedBlocked: st = gemm_bias_packed(gemm.packed, gemm.packed_count, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             default: st = gemm_bias_rowmajor(w.data, cout, K, workspace, P, bias.data, yn); break;
         }

@@ -115,8 +115,8 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         if (a == "--gemm") {
-            if (v != "rowaxpy" && v != "blocked" && v != "packed") {
-                error = "invalid value '" + v + "' for --gemm (expected rowaxpy, blocked or packed)";
+            if (v != "rowaxpy" && v != "blocked" && v != "packed" && v != "avx2") {
+                error = "invalid value '" + v + "' for --gemm (expected rowaxpy, blocked, packed or avx2)";
                 return false;
             }
             c.gemm_backend = v;
@@ -162,7 +162,7 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
         return false;
     }
     if (c.tile_set && c.gemm_backend == "rowaxpy") {
-        error = "--tile requires --gemm blocked or --gemm packed";
+        error = "--tile requires --gemm blocked, packed or avx2";
         return false;
     }
     out = c;
@@ -178,7 +178,7 @@ std::string usage() {
            "  --profile-iterations <n>  separate profiled runs per repetition, 0 skips profiling (default 3)\n"
            "  --seed <n>                input seed (default 0)\n"
            "  --conv <direct|im2col>    convolution backend (default direct)\n"
-           "  --gemm <rowaxpy|blocked|packed>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col)\n"
+           "  --gemm <rowaxpy|blocked|packed|avx2>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col; avx2 needs AVX2 hardware and nr 8 or 16)\n"
            "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";

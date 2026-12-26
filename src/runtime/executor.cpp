@@ -5,6 +5,7 @@
 #include <new>
 #include <variant>
 
+#include "runtime/cpu_features.h"
 #include "runtime/model_bridge.h"
 #include "runtime/operators/operators.h"
 
@@ -114,7 +115,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown convolution backend");
     }
     backend_ = options.conv;
-    if (options.gemm != GemmBackend::RowAxpy && options.gemm != GemmBackend::Blocked && options.gemm != GemmBackend::PackedBlocked) {
+    if (options.gemm != GemmBackend::RowAxpy && options.gemm != GemmBackend::Blocked && options.gemm != GemmBackend::PackedBlocked && options.gemm != GemmBackend::Avx2Blocked) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
     }
     if (options.gemm != GemmBackend::RowAxpy && options.conv != ConvBackend::Im2Col) {
@@ -125,6 +126,10 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
     if (gemm_ != GemmBackend::RowAxpy) {
         const Status ts = validate_tiles(tiles_);
         if (!ts.ok()) return ts;
+    }
+    if (gemm_ == GemmBackend::Avx2Blocked) {
+        if (!avx2_supported()) return make_error(StatusCode::Unsupported, kOp, "the AVX2 GEMM backend needs a CPU and OS with AVX2 and YMM state support");
+        if (tiles_.nr != 8 && tiles_.nr != 16) return make_error(StatusCode::InvalidParameter, kOp, "the AVX2 GEMM backend needs tile nr 8 or 16, got %u", tiles_.nr);
     }
     if (m.empty() || m.nodes().empty()) {
         return make_error(StatusCode::InvalidParameter, kOp, "model is empty (default-constructed or moved-from)");

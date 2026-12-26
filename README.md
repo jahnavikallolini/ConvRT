@@ -200,3 +200,10 @@ tile in registers; it needs no extra workspace and is **bit-identical** to the r
 interleaved runs it is about **1.36-1.41x** faster (an alternative loop order and a larger 4-row tile were slower; weight packing, `packed`, gave about 1% for 42.8 MiB
 extra memory and is experimental only). All SIMD in the results is MSVC's auto-vectorizer; there are no intrinsics. The test laptop switches between power states, so only interleaved
 ratios are meaningful. Details, tile search and compiler analysis: [docs/PHASE7.md](docs/PHASE7.md).
+
+## Phase 8: explicit AVX2 microkernel
+
+`GemmBackend::Avx2Blocked` (`--gemm avx2`, optional, never the default) runs the Phase 7 register tile with AVX2 intrinsics (8 FP32 lanes, separate multiply and add, no FMA).
+It lives in one translation unit compiled with `/arch:AVX2` (no global flag), is guarded by a runtime CPUID/XGETBV check and returns a clean `Unsupported` error otherwise.
+Output is **bit-identical** to Phase 7. In paired, interleaved runs it is about **1.9-2.0x** faster end to end than Phase 7 Blocked with the same 3x16 tile and **2.2x** with a 6x16 tile
+(GEMM alone: 2.2-2.5x). Only that kernel is AVX2; the rest of the program is still baseline x64 code. Details, object-code inspection and caveats: [docs/PHASE8.md](docs/PHASE8.md).

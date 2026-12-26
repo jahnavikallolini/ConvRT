@@ -12,6 +12,7 @@
 #include "benchmark_support.h"
 #include "model/loader.h"
 #include "platform/env_probe.h"
+#include "runtime/cpu_features.h"
 #include "runtime/executor.h"
 
 #ifndef CONVRT_BUILD_TYPE
@@ -108,7 +109,7 @@ int main(int argc, char** argv) {
                 cfg.model_path.c_str(), mib(file_size), sha.c_str());
     cr::ExecutorOptions opts;
     opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cr::ConvBackend::Direct;
-    opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cr::GemmBackend::RowAxpy;
+    opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cfg.gemm_backend == "avx2" ? cr::GemmBackend::Avx2Blocked : cr::GemmBackend::RowAxpy;
     if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
     std::printf("conv backend: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.gemm_backend.c_str());
     if (opts.gemm != cr::GemmBackend::RowAxpy) std::printf(" (tiles bm=%u bn=%u bk=%u nr=%u)", opts.tiles.bm, opts.tiles.bn, opts.tiles.bk, opts.tiles.nr);
@@ -292,6 +293,11 @@ int main(int argc, char** argv) {
                 false
 #endif
         );
+        j.field("cpu_has_avx2", env.cpu_has_avx2);
+        j.field("cpu_has_fma", env.cpu_has_fma);
+        j.field("os_saves_ymm_state", env.os_saves_ymm_state);
+        j.field("avx2_usable", env.avx2_usable());
+        j.field("avx2_gemm_dispatch_available", cr::avx2_supported());
         j.field("threads_used", 1);
         j.field("note", "single-threaded scalar runtime; logical processor count is informational only");
         j.end_object();
@@ -310,7 +316,7 @@ int main(int argc, char** argv) {
             j.field("bn", opts.tiles.bn);
             j.field("bk", opts.tiles.bk);
             j.field("nr", opts.tiles.nr);
-            j.field("kernel", opts.tiles.nr == 0 ? "streaming" : "register-tile");
+            j.field("kernel", opts.gemm == cr::GemmBackend::Avx2Blocked ? "avx2-intrinsics-register-tile" : opts.tiles.nr == 0 ? "streaming" : "register-tile");
             j.end_object();
         }
         j.field("warmup", cfg.warmup);

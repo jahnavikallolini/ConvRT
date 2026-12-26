@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "model/loader.h"
+#include "runtime/cpu_features.h"
 #include "runtime/executor.h"
 #include "runtime/model_bridge.h"
 #include "npy_reader.h"
@@ -632,6 +633,12 @@ static void test_gemm_backends() {
     Executor blocked_odd = make_executor(ConvBackend::Im2Col, GemmBackend::Blocked, odd);
     Executor packed_odd = make_executor(ConvBackend::Im2Col, GemmBackend::PackedBlocked, odd);
     Executor blocked_stream = make_executor(ConvBackend::Im2Col, GemmBackend::Blocked, stream);
+    const bool have_avx2 = avx2_supported();
+    Executor avx2 = have_avx2 ? make_executor(ConvBackend::Im2Col, GemmBackend::Avx2Blocked, dflt) : Executor{};
+    Executor avx2_odd = have_avx2 ? make_executor(ConvBackend::Im2Col, GemmBackend::Avx2Blocked, odd) : Executor{};
+    std::printf("  AVX2 backend %s on this machine\n", have_avx2 ? "TESTED" : "NOT TESTED (no AVX2 support)");
+    CHECK(!have_avx2 || (avx2.valid() && avx2_odd.valid() && avx2.gemm_backend() == GemmBackend::Avx2Blocked));
+    CHECK(!have_avx2 || (avx2.workspace_bytes() == ref.workspace_bytes() && avx2.packed_weight_bytes() == 0 && avx2.storage_bytes() == ref.storage_bytes()));
     CHECK(ref.valid() && blocked.valid() && packed.valid() && blocked_odd.valid() && packed_odd.valid() && blocked_stream.valid());
     CHECK(ref.gemm_backend() == GemmBackend::RowAxpy && blocked.gemm_backend() == GemmBackend::Blocked && packed.gemm_backend() == GemmBackend::PackedBlocked);
     CHECK(packed_odd.gemm_tiles().bm == 5 && packed_odd.gemm_tiles().bn == 100 && packed_odd.gemm_tiles().bk == 37 && packed_odd.gemm_tiles().nr == 8);
@@ -661,15 +668,21 @@ static void test_gemm_backends() {
     const float* ws_ptr = ExecutorInspector::workspace(blocked).data();
 
     // synthetic inputs, seeds 0-2: every intermediate tensor (so every non-Conv operator too) and the logits are bit-identical to the reference
-    Executor* candidates[] = {&blocked, &packed, &blocked_odd, &packed_odd, &blocked_stream};
-    const char* names[] = {"blocked", "packed", "blocked (odd tiles)", "packed (odd tiles)", "blocked (streaming)"};
-    const int n_candidates = 5;
+    // the first three run every seed; the rest run seed 0 only
+    std::vector<Executor*> candidates = {&blocked, &packed};
+    std::vector<const char*> names = {"blocked", "packed"};
+    if (have_avx2) { candidates.push_back(&avx2); names.push_back("avx2"); }
+    const int all_seeds = static_cast<int>(candidates.size());
+    candidates.insert(candidates.end(), {&blocked_odd, &packed_odd, &blocked_stream});
+    names.insert(names.end(), {"blocked (odd tiles)", "packed (odd tiles)", "blocked (streaming)"});
+    if (have_avx2) { candidates.push_back(&avx2_odd); names.push_back("avx2 (odd tiles)"); }
+    const int n_candidates = static_cast<int>(candidates.size());
     for (int sd = 0; sd < 3; ++sd) {
         TensorView orf;
         EXPECT_OK(ref.run(view_of(g_seed[sd].input, input_shape()), orf));
         const Vec ref_logits = copy_of(orf);
         for (int c = 0; c < n_candidates; ++c) {
-            if (sd > 0 && c >= 2) continue;  // the odd-tile and streaming variants run seed 0 only: they are slower and exercise the same code
+            if (sd > 0 && c >= all_seeds) continue;  // the odd-tile and streaming variants run seed 0 only: they are slower and exercise the same code
             TensorView o;
             EXPECT_OK(candidates[c]->run(view_of(g_seed[sd].input, input_shape()), o));
             u64 compared = 0;
@@ -687,6 +700,11 @@ static void test_gemm_backends() {
         EXPECT_OK(direct.run(view_of(g_seed[0].input, input_shape()), od));
         EXPECT_OK(blocked.run(view_of(g_seed[0].input, input_shape()), ob));
         CHECK(all_tensors_identical(direct, blocked) && bits_equal(copy_of(od), copy_of(ob)));
+        if (have_avx2) {
+            TensorView oa;
+            EXPECT_OK(avx2.run(view_of(g_seed[0].input, input_shape()), oa));
+            CHECK(all_tensors_identical(direct, avx2) && bits_equal(copy_of(od), copy_of(oa)));
+        }
     }
 #endif
 
@@ -697,10 +715,13 @@ static void test_gemm_backends() {
         TensorView o;
         EXPECT_OK(blocked.run(view_of(g_seed[0].input, input_shape()), o));
         EXPECT_OK(packed.run(view_of(g_seed[0].input, input_shape()), o));
+        if (have_avx2) EXPECT_OK(avx2.run(view_of(g_seed[0].input, input_shape()), o));
         for (int i = 0; i < 7; ++i) {
             Npy r;
             if (!read_npy(g_ref_dir + "/ref_0/" + stage_files[i] + ".npy", r)) { CHECK(false); continue; }
-            for (Executor* e : {&blocked, &packed}) {
+            std::vector<Executor*> staged = {&blocked, &packed};
+            if (have_avx2) staged.push_back(&avx2);
+            for (Executor* e : staged) {
                 const TensorView v = ExecutorInspector::view(*e, stage_ids[i]);
                 CHECK(v.data != nullptr && v.count == r.data.size());
                 if (v.data == nullptr || v.count != r.data.size()) continue;
@@ -729,6 +750,12 @@ static void test_gemm_backends() {
         EXPECT_OK(blocked.run(view_of(c.input, input_shape()), ob));
         EXPECT_OK(packed.run(view_of(c.input, input_shape()), op));
         CHECK(bits_equal(copy_of(orf), copy_of(ob)) && bits_equal(copy_of(orf), copy_of(op)));
+        if (have_avx2) {
+            TensorView oa;
+            EXPECT_OK(avx2.run(view_of(c.input, input_shape()), oa));
+            CHECK(bits_equal(copy_of(orf), copy_of(oa)) && argmax(oa.data, 1000) == argmax(c.logits.data(), 1000));
+            worst = std::max(worst, error_of(oa.data, c.logits).max_abs);
+        }
         worst = std::max(worst, std::max(error_of(ob.data, c.logits).max_abs, error_of(op.data, c.logits).max_abs));
         agree += argmax(ob.data, 1000) == argmax(c.logits.data(), 1000) && argmax(op.data, 1000) == argmax(c.logits.data(), 1000) && argmax(orf.data, 1000) == argmax(ob.data, 1000);
         ++n;
@@ -765,6 +792,58 @@ static void test_gemm_backends() {
         TensorView o;
         EXPECT_OK(moved.run(view_of(g_seed[2].input, input_shape()), o));
         CHECK(error_of(o.data, g_seed[2].logits).max_abs < 1e-3);
+    }
+    // Phase 8: AVX2 behaviours: profiling, moves, repeated runs, simulated unsupported hardware, rejected combinations
+    {
+        ExecutorOptions o;
+        o.conv = ConvBackend::Im2Col;
+        o.gemm = GemmBackend::Avx2Blocked;
+        {
+            ScopedAvx2Disable off;  // a machine without AVX2 (simulated): construction is refused cleanly, the destination untouched
+            Executor target;
+            EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::Unsupported, "AVX2");
+            CHECK(!target.valid());
+            if (have_avx2) {  // an executor built earlier cannot run the AVX2 kernel either: clean error, no output view, no crash
+                TensorView out;
+                EXPECT_ERROR(avx2.run(view_of(g_seed[0].input, input_shape()), out), StatusCode::Unsupported, "AVX2");
+                CHECK(out.data == nullptr);
+            }
+            Executor still_ok = make_executor(ConvBackend::Im2Col, GemmBackend::Blocked, dflt);  // other backends are unaffected
+            CHECK(still_ok.valid());
+        }
+        if (have_avx2) {
+            TensorView o1, o2;
+            EXPECT_OK(avx2.run(view_of(g_seed[1].input, input_shape()), o1));  // works again once the simulation ends
+            const Vec plain = copy_of(o1);
+            EXPECT_OK(avx2.enable_profiling(true));
+            EXPECT_OK(avx2.run(view_of(g_seed[1].input, input_shape()), o2));
+            CHECK(bits_equal(plain, copy_of(o2)) && avx2.node_nanoseconds().size() == 49);
+            EXPECT_OK(avx2.enable_profiling(false));
+            const float* ws = ExecutorInspector::workspace(avx2).data();
+            Executor moved = std::move(avx2);
+            CHECK(moved.gemm_backend() == GemmBackend::Avx2Blocked && moved.valid() && !avx2.valid() && avx2.gemm_backend() == GemmBackend::RowAxpy);
+            CHECK(ExecutorInspector::workspace(moved).data() == ws);
+            TensorView o3;
+            EXPECT_OK(moved.run(view_of(g_seed[2].input, input_shape()), o3));
+            CHECK(error_of(o3.data, g_seed[2].logits).max_abs < 1e-3);
+            avx2 = std::move(moved);  // and back: the executor stays usable
+            EXPECT_OK(avx2.run(view_of(g_seed[2].input, input_shape()), o3));
+            CHECK(error_of(o3.data, g_seed[2].logits).max_abs < 1e-3);
+        }
+        Executor target;
+        ExecutorOptions bad = o;
+        bad.conv = ConvBackend::Direct;
+        EXPECT_ERROR(Executor::create(model(), target, bad), StatusCode::InvalidParameter, "Im2Col");
+        bad = o;
+        bad.tiles.nr = 0;  // the streaming kernel is not part of the AVX2 backend
+        if (have_avx2) EXPECT_ERROR(Executor::create(model(), target, bad), StatusCode::InvalidParameter, "nr");
+        bad = o;
+        bad.tiles.bm = 9;
+        if (have_avx2) EXPECT_ERROR(Executor::create(model(), target, bad), StatusCode::InvalidParameter, "bm");
+        CHECK(!target.valid());
+        ExecutorOptions defaults;
+        CHECK(defaults.gemm == GemmBackend::RowAxpy && defaults.conv == ConvBackend::Direct && defaults.tiles.bm == 3 && defaults.tiles.bn == 128 &&
+              defaults.tiles.bk == 512 && defaults.tiles.nr == 16);  // the Phase 7 tile configuration is unchanged
     }
     // invalid option combinations are refused and leave the destination untouched
     {

@@ -17,7 +17,9 @@
 #include <string>
 #include <vector>
 
+#include "runtime/cpu_features.h"
 #include "runtime/operators/conv_im2col.h"
+#include "runtime/operators/gemm_avx2_dispatch.h"
 #include "runtime/operators/gemm_blocked.h"
 
 using namespace convrt::runtime;
@@ -212,6 +214,12 @@ Candidate blocked(const GemmTiles& t, const char* label = "blocked") {
     });
 }
 
+Candidate avx2(const GemmTiles& t) {
+    return make(tile_name("avx2", t), [t](const Shape3& s, Data& d) {
+        return gemm_bias_avx2(d.b.data(), s.m, s.k, d.a.data(), s.p, d.bias.data(), d.y.data(), t).ok();
+    });
+}
+
 // Packed candidate: the packed copy is made once per shape outside the timed call (packing is measured separately).
 Candidate packed(const GemmTiles& t) {
     auto cache = std::make_shared<std::vector<std::vector<float>>>(kNumShapes);
@@ -240,7 +248,7 @@ int main(int argc, char** argv) {
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--csv-dir" && i + 1 < argc) csv_dir = argv[++i];
         else {
-            std::fprintf(stderr, "usage: convrt_gemm_bench [--experiment loops|tiles|regtile|refine|finalists|packing|all] [--rounds N<=64] [--csv-dir DIR]\n");
+            std::fprintf(stderr, "usage: convrt_gemm_bench [--experiment loops|tiles|regtile|refine|finalists|packing|avx2|all] [--rounds N<=64] [--csv-dir DIR]\n");
             return 2;
         }
     }
@@ -293,6 +301,21 @@ int main(int argc, char** argv) {
         for (const GemmTiles& t : kFinalists) c.push_back(blocked(t));
         const std::string path = csv("phase7_finalists.csv");
         rc |= run_candidates(c, rounds, "finalists", path.empty() ? nullptr : path.c_str());
+    }
+    if ((which == "avx2" || which == "all") && !avx2_supported()) std::printf("\nAVX2 experiments skipped: no AVX2 support on this machine\n");
+    if ((which == "avx2" || which == "all") && avx2_supported()) {  // explicit AVX2 vs the Phase 7 compiler-generated SSE2 kernel, same tiles
+        std::vector<Candidate> c;
+        c.push_back(reference());
+        c.push_back(blocked(GemmTiles{}, "phase7 blocked"));
+        c.push_back(avx2(GemmTiles{}));
+        for (u32 bm : {1u, 2u, 3u, 4u, 5u, 6u, 8u})
+            for (u32 nr : {8u, 16u}) c.push_back(avx2(GemmTiles{bm, 128, 512, nr}));
+        for (u32 bn : {64u, 256u, 512u})
+            for (u32 bk : {128u, 256u, 512u}) c.push_back(avx2(GemmTiles{3, bn, bk, 16}));
+        for (u32 bn : {64u, 256u})
+            for (u32 bk : {256u, 512u}) c.push_back(avx2(GemmTiles{6, bn, bk, 16}));
+        const std::string path = csv("phase8_avx2_tiles.csv");
+        rc |= run_candidates(c, rounds, "avx2 vs phase7 blocked (tile sweep)", path.empty() ? nullptr : path.c_str());
     }
     if (which == "packing" || which == "all") {
         std::vector<Candidate> c;

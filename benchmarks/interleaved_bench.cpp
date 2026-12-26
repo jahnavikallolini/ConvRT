@@ -17,6 +17,7 @@
 #include "benchmark_support.h"
 #include "model/loader.h"
 #include "platform/env_probe.h"
+#include "runtime/cpu_features.h"
 #include "runtime/executor.h"
 
 namespace cb = convrt::bench;
@@ -38,14 +39,16 @@ struct Backend {
 int main(int argc, char** argv) {
     std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
     int rounds = 30, warmup = 2;
+    bool phase8_only = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) model_path = argv[++i];
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
         else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--phase8") phase8_only = true;  // only rowaxpy, blocked, packed and the avx2 backends
         else {
-            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--output report.json]\n");
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8] [--output report.json]\n");
             return 2;
         }
     }
@@ -71,8 +74,16 @@ int main(int argc, char** argv) {
     add("phase6 reference (rowaxpy)", cr::GemmBackend::RowAxpy, cr::GemmTiles{});
     add("blocked 3,128,512,16", cr::GemmBackend::Blocked, cr::GemmTiles{});
     add("packed  3,128,512,16", cr::GemmBackend::PackedBlocked, cr::GemmTiles{});
-    add("blocked 4,128,128,16 (spills)", cr::GemmBackend::Blocked, cr::GemmTiles{4, 128, 128, 16});
-    add("blocked streaming 4,1024,64", cr::GemmBackend::Blocked, cr::GemmTiles{4, 1024, 64, 0});
+    if (!phase8_only) {
+        add("blocked 4,128,128,16 (spills)", cr::GemmBackend::Blocked, cr::GemmTiles{4, 128, 128, 16});
+        add("blocked streaming 4,1024,64", cr::GemmBackend::Blocked, cr::GemmTiles{4, 1024, 64, 0});
+    }
+    if (cr::avx2_supported()) {  // Phase 8: explicit AVX2, optional
+        add("avx2 3,128,512,16", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{});
+        add("avx2 6,128,512,16", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{6, 128, 512, 16});
+    } else {
+        std::printf("AVX2 not supported on this machine: the avx2 backends are not measured\n");
+    }
 
     for (auto& b : backends) {
         const auto t0 = Clock::now();
@@ -126,6 +137,10 @@ int main(int argc, char** argv) {
     j.field("schema", "convrt-interleaved-1");
     j.field("timestamp_utc", cb::utc_timestamp());
     j.field("cpu", env.cpu_name);
+    j.field("cpu_has_avx2", env.cpu_has_avx2);
+    j.field("cpu_has_fma", env.cpu_has_fma);
+    j.field("os_saves_ymm_state", env.os_saves_ymm_state);
+    j.field("avx2_usable", env.avx2_usable());
     j.field("compiler", env.compiler);
     j.field("model_sha256", sha);
     j.field("rounds", rounds);
@@ -146,6 +161,7 @@ int main(int argc, char** argv) {
         j.begin_object();
         j.field("name", b->name);
         j.field("gemm_backend", std::string(cr::to_string(b->options.gemm)));
+        j.field("conv_backend", "im2col");
         j.field("tile_bm", b->options.tiles.bm);
         j.field("tile_bn", b->options.tiles.bn);
         j.field("tile_bk", b->options.tiles.bk);
@@ -159,6 +175,14 @@ int main(int argc, char** argv) {
         j.field("min_ms", s.min);
         j.field("stddev_ms", s.stddev);
         j.field("paired_speedup_median", med);
+        std::vector<double> vs_blocked;
+        for (int r = 0; r < rounds; ++r) vs_blocked.push_back(backends[1]->ms[static_cast<std::size_t>(r)] / b->ms[static_cast<std::size_t>(r)]);
+        std::sort(vs_blocked.begin(), vs_blocked.end());
+        const double med_vb = vs_blocked.size() % 2 ? vs_blocked[vs_blocked.size() / 2] : 0.5 * (vs_blocked[vs_blocked.size() / 2 - 1] + vs_blocked[vs_blocked.size() / 2]);
+        std::printf("%-34s   vs Phase 7 blocked, paired median %.3fx  [%.3f .. %.3f]\n", "", med_vb, vs_blocked.front(), vs_blocked.back());
+        j.field("paired_speedup_vs_phase7_blocked_median", med_vb);
+        j.field("paired_speedup_vs_phase7_blocked_min", vs_blocked.front());
+        j.field("paired_speedup_vs_phase7_blocked_max", vs_blocked.back());
         j.field("paired_speedup_min", ratios.front());
         j.field("paired_speedup_max", ratios.back());
         j.key("samples_ms");
