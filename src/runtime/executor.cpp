@@ -114,6 +114,18 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown convolution backend");
     }
     backend_ = options.conv;
+    if (options.gemm != GemmBackend::RowAxpy && options.gemm != GemmBackend::Blocked && options.gemm != GemmBackend::PackedBlocked) {
+        return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
+    }
+    if (options.gemm != GemmBackend::RowAxpy && options.conv != ConvBackend::Im2Col) {
+        return make_error(StatusCode::InvalidParameter, kOp, "a blocked GEMM backend needs the Im2Col convolution backend");
+    }
+    gemm_ = options.gemm;
+    tiles_ = options.tiles;
+    if (gemm_ != GemmBackend::RowAxpy) {
+        const Status ts = validate_tiles(tiles_);
+        if (!ts.ok()) return ts;
+    }
     if (m.empty() || m.nodes().empty()) {
         return make_error(StatusCode::InvalidParameter, kOp, "model is empty (default-constructed or moved-from)");
     }
@@ -153,6 +165,10 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
     // allocate each node's output, so that run() can neither discover a structural problem nor allocate.
     std::uint64_t total_bytes = 0;
     std::uint64_t workspace_floats = 0;  // largest im2col matrix over all Conv nodes (they run one at a time)
+    std::uint64_t packed_floats = 0;     // sum of the packed weight matrices of all Conv nodes (PackedBlocked)
+    packed_.clear();
+    packed_offset_.assign(m.nodes().size(), ~std::uint64_t{0});
+    packing_ns_ = 0;
     for (const cm::NodeInfo& nd : m.nodes()) {
         static constexpr cm::u32 kArity[8] = {0, 3, 1, 2, 1, 3, 1, 1};  // by OpType: Conv 3, Relu 1, Add 2, MaxPool 1, Gemm 3, ReduceMean 1, Reshape 1
         const auto op_index = static_cast<cm::u32>(nd.op);
@@ -181,6 +197,19 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
             st = im2col_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), floats);
             if (!st.ok()) return in_node(st, nd);
             workspace_floats = std::max(workspace_floats, floats);
+            if (gemm_ == GemmBackend::PackedBlocked) {
+                u64 pf = 0, wcount = 0;
+                element_count(shapes_[nd.inputs[1]], wcount);
+                const u64 wcout = shapes_[nd.inputs[1]].dims[0];
+                if (nd.index >= packed_offset_.size() || packed_offset_[nd.index] != ~std::uint64_t{0}) {
+                    return in_node(make_error(StatusCode::InvalidParameter, kOp, "node index %u is out of range or repeated", nd.index), nd);
+                }
+                st = gemm_packed_floats(wcout, wcount / wcout, tiles_.bm, pf);
+                if (!st.ok()) return in_node(st, nd);
+                if (pf > UINT64_MAX / sizeof(float) - packed_floats) return in_node(make_error(StatusCode::InvalidShape, kOp, "total packed weight size overflows"), nd);
+                packed_offset_[nd.index] = packed_floats;
+                packed_floats += pf;
+            }
         }
         if (nd.op != cm::OpType::Reshape) {  // Reshape outputs alias their input and need no storage
             u64 count = 0, bytes = 0;
@@ -201,6 +230,24 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         const Status ws = detail::checked_float_bytes(workspace_floats, bytes);
         if (!ws.ok()) return ws;
         workspace_.assign(static_cast<std::size_t>(workspace_floats), 0.0f);  // may throw bad_alloc: handled in create()
+    }
+    if (packed_floats > 0) {
+        std::uint64_t bytes = 0;
+        const Status ps = detail::checked_float_bytes(packed_floats, bytes);
+        if (!ps.ok()) return ps;
+        packed_.assign(static_cast<std::size_t>(packed_floats), 0.0f);  // may throw bad_alloc: handled in create()
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const cm::NodeInfo& nd : m.nodes()) {
+            if (nd.op != cm::OpType::Conv) continue;
+            const TensorView& w = views_[nd.inputs[1]];
+            const u64 cout = w.shape.dims[0], k = w.count / cout;
+            u64 pf = 0;
+            Status st = gemm_packed_floats(cout, k, tiles_.bm, pf);
+            if (!st.ok()) return in_node(st, nd);
+            st = gemm_pack_weights(w.data, cout, k, tiles_.bm, packed_.data() + packed_offset_[nd.index], pf);
+            if (!st.ok()) return in_node(st, nd);
+        }
+        packing_ns_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     }
     storage_bytes_ = total_bytes;
     model_ = &m;
@@ -298,8 +345,24 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
         case cm::OpType::Conv: {
             const auto* a = attrs_of<cm::ConvAttrs>(nd);
             if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
-            st = backend_ == ConvBackend::Im2Col ? conv_im2col(in[0], in[1], in[2], *a, y, workspace_.data(), workspace_.size())
-                                                 : conv(in[0], in[1], in[2], *a, y);
+            if (backend_ == ConvBackend::Im2Col) {
+                GemmSelection sel;
+                sel.backend = gemm_;
+                sel.tiles = tiles_;
+                if (gemm_ == GemmBackend::PackedBlocked) {
+                    u64 pf = 0;
+                    const u64 cout = in[1].shape.dims[0];
+                    if (!gemm_packed_floats(cout, in[1].count / cout, tiles_.bm, pf).ok() || nd.index >= packed_offset_.size() || packed_offset_[nd.index] > packed_.size() ||
+                        pf > packed_.size() - packed_offset_[nd.index]) {
+                        return in_node(make_error(StatusCode::InvalidParameter, kOp, "packed weights are missing for this node"), nd);
+                    }
+                    sel.packed = packed_.data() + packed_offset_[nd.index];
+                    sel.packed_count = pf;
+                }
+                st = conv_im2col(in[0], in[1], in[2], *a, y, workspace_.data(), workspace_.size(), sel);
+            } else {
+                st = conv(in[0], in[1], in[2], *a, y);
+            }
             break;
         }
         case cm::OpType::Relu: st = relu(in[0], y); break;

@@ -30,10 +30,10 @@ double ms_between(Clock::time_point a, Clock::time_point b) { return std::chrono
 struct Mem { cb::ProcessMemory before_load, after_load, after_create, after_first_run, after_measured; };
 
 struct Repetition {
-    double load_ms = 0, create_ms = 0, first_ms = 0;
+    double load_ms = 0, create_ms = 0, first_ms = 0, packing_ms = 0;
     std::vector<double> warmup_ms, latency_ms, profiled_ms;
     Mem mem;
-    cm::u64 weights_bytes = 0, storage_bytes = 0, workspace_bytes = 0;
+    cm::u64 weights_bytes = 0, storage_bytes = 0, workspace_bytes = 0, packed_bytes = 0;
 };
 
 int fail(const std::string& msg) {
@@ -106,7 +106,13 @@ int main(int argc, char** argv) {
     if (!release_like) std::printf("WARNING: not a Release build; these numbers are not a valid performance baseline.\n");
     std::printf("CPU: %s, %d logical processors | model: %s (%.2f MiB, sha256 %.16s...)\n", env.cpu_name.c_str(), env.logical_processors,
                 cfg.model_path.c_str(), mib(file_size), sha.c_str());
-    std::printf("conv backend: %s\n", cfg.conv_backend.c_str());
+    cr::ExecutorOptions opts;
+    opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cr::ConvBackend::Direct;
+    opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cr::GemmBackend::RowAxpy;
+    if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
+    std::printf("conv backend: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.gemm_backend.c_str());
+    if (opts.gemm != cr::GemmBackend::RowAxpy) std::printf(" (tiles bm=%u bn=%u bk=%u nr=%u)", opts.tiles.bm, opts.tiles.bn, opts.tiles.bk, opts.tiles.nr);
+    std::printf("\n");
     std::printf("config: warmup %u, iterations %u, repetitions %u, profile iterations %u, seed %llu\n\n", cfg.warmup, cfg.iterations, cfg.repetitions,
                 cfg.profile_iterations, static_cast<unsigned long long>(cfg.seed));
 
@@ -156,14 +162,14 @@ int main(int argc, char** argv) {
 
         cr::Executor ex;
         const auto t2 = Clock::now();
-        cr::ExecutorOptions opts;
-        opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cr::ConvBackend::Direct;
         const cr::Status cs = cr::Executor::create(*loaded.model, ex, opts);
         const auto t3 = Clock::now();
         if (!cs.ok()) return fail(std::string("executor construction failed: ") + cs.what());
         rep.create_ms = ms_between(t2, t3);
         rep.storage_bytes = ex.storage_bytes();
         rep.workspace_bytes = ex.workspace_bytes();
+        rep.packed_bytes = ex.packed_weight_bytes();
+        rep.packing_ms = static_cast<double>(ex.packing_nanoseconds()) / 1e6;
         rep.mem.after_create = cb::query_process_memory();
 
         if (!(ex.input_shape() == in_shape)) return fail("model input shape is not [1,3,224,224]");
@@ -213,7 +219,7 @@ int main(int argc, char** argv) {
     }
 
     // ---- aggregate (never discards a sample)
-    std::vector<double> pooled, rep_means, rep_medians, loads, creates, firsts;
+    std::vector<double> pooled, rep_means, rep_medians, loads, creates, firsts, packings;
     for (const Repetition& rp : reps) {
         pooled.insert(pooled.end(), rp.latency_ms.begin(), rp.latency_ms.end());
         cb::Stats s;
@@ -223,14 +229,16 @@ int main(int argc, char** argv) {
         loads.push_back(rp.load_ms);
         creates.push_back(rp.create_ms);
         firsts.push_back(rp.first_ms);
+        packings.push_back(rp.packing_ms);
     }
-    cb::Stats pooled_s, means_s, medians_s, load_s, create_s, first_s;
+    cb::Stats pooled_s, means_s, medians_s, load_s, create_s, first_s, packing_s;
     cb::compute_stats(pooled, pooled_s, err);
     cb::compute_stats(rep_means, means_s, err);
     cb::compute_stats(rep_medians, medians_s, err);
     cb::compute_stats(loads, load_s, err);
     cb::compute_stats(creates, create_s, err);
     cb::compute_stats(firsts, first_s, err);
+    cb::compute_stats(packings, packing_s, err);
     double total_ms = 0;
     for (double v : pooled) total_ms += v;
     const double throughput = total_ms > 0 ? static_cast<double>(pooled.size()) / (total_ms / 1000.0) : 0.0;
@@ -254,8 +262,8 @@ int main(int argc, char** argv) {
     std::printf("\n");
     std::printf("model load %s mean | executor create %s mean | first run %s mean\n", fmt_ms(load_s.mean).c_str(), fmt_ms(create_s.mean).c_str(), fmt_ms(first_s.mean).c_str());
     std::printf("output checksum %s (argmax %zu), identical in every run: %s, all finite: %s\n", checksum.c_str(), argmax, consistent ? "yes" : "NO", finite ? "yes" : "NO");
-    const std::uint64_t wbytes = reps[0].weights_bytes, sbytes = reps[0].storage_bytes, wsbytes = reps[0].workspace_bytes;
-    std::printf("memory (owned, exact): weights %.2f MiB + intermediates %.2f MiB + workspace %.2f MiB = %.2f MiB; input %llu B, output %llu B\n", mib(wbytes), mib(sbytes), mib(wsbytes), mib(wbytes + sbytes + wsbytes),
+    const std::uint64_t wbytes = reps[0].weights_bytes, sbytes = reps[0].storage_bytes, wsbytes = reps[0].workspace_bytes, pbytes = reps[0].packed_bytes;
+    std::printf("memory (owned, exact): weights %.2f MiB + intermediates %.2f MiB + im2col workspace %.2f MiB + packed weights %.2f MiB = %.2f MiB; input %llu B, output %llu B\n", mib(wbytes), mib(sbytes), mib(wsbytes), mib(pbytes), mib(wbytes + sbytes + wsbytes + pbytes),
                 static_cast<unsigned long long>(input_bytes), static_cast<unsigned long long>(output_bytes));
     if (have_profile) {
         std::printf("\nper-operator profile (mean of %zu profiled runs; profiled run mean %s vs unprofiled mean %s: instrumentation overhead, not a latency figure):\n",
@@ -291,6 +299,20 @@ int main(int argc, char** argv) {
         j.begin_object();
         j.field("model_path", cfg.model_path);
         j.field("conv_backend", cfg.conv_backend);
+        j.field("gemm_backend", cfg.gemm_backend);
+        j.field("weight_packing", opts.gemm == cr::GemmBackend::PackedBlocked);
+        j.key("gemm_tiles");
+        if (opts.gemm == cr::GemmBackend::RowAxpy) {
+            j.null();
+        } else {
+            j.begin_object();
+            j.field("bm", opts.tiles.bm);
+            j.field("bn", opts.tiles.bn);
+            j.field("bk", opts.tiles.bk);
+            j.field("nr", opts.tiles.nr);
+            j.field("kernel", opts.tiles.nr == 0 ? "streaming" : "register-tile");
+            j.end_object();
+        }
         j.field("warmup", cfg.warmup);
         j.field("iterations", cfg.iterations);
         j.field("repetitions", cfg.repetitions);
@@ -316,6 +338,10 @@ int main(int argc, char** argv) {
         j.field("kind_of_figures", "weights, intermediates, input and output are exact owned sizes; working-set and private figures are Windows process measurements");
         j.field("intermediate_storage_bytes", sbytes);
         j.field("workspace_bytes", wsbytes);
+        j.field("im2col_workspace_bytes", wsbytes);
+        j.field("gemm_extra_workspace_bytes", std::uint64_t{0});
+        j.field("packed_weight_bytes", pbytes);
+        j.field("managed_runtime_bytes_including_workspace_and_packed_weights", wbytes + sbytes + wsbytes + pbytes);
         j.field("managed_runtime_bytes_weights_plus_intermediates", wbytes + sbytes);
         j.field("managed_runtime_bytes_including_workspace", wbytes + sbytes + wsbytes);
         j.field("input_tensor_bytes", input_bytes);
@@ -336,6 +362,7 @@ int main(int argc, char** argv) {
         write_stats(j, "model_load", load_s);
         write_stats(j, "executor_create", create_s);
         write_stats(j, "first_run", first_s);
+        write_stats(j, "weight_packing", packing_s);  // included in executor_create; 0 unless --gemm packed
         j.end_object();
         j.key("steady_state");
         j.begin_object();

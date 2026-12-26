@@ -191,3 +191,12 @@ unchanged and remains the reference. The results are bit-identical to the direct
 dropped from about 3.5 s to about 0.30 s (11 to 13x, measured twice). The source has no SIMD, but MSVC's default SSE2
 auto-vectorization of the GEMM loops is worth about 2 to 2.6x of that (measured by disabling it for that loop in a scratch build). Select it in the benchmark with
 `--conv im2col`. Details, layout, numbers and caveats: [docs/PHASE6.md](docs/PHASE6.md).
+
+## Phase 7: cache-blocked scalar GEMM
+
+The im2col GEMM can now be chosen per executor (`ExecutorOptions::gemm`, benchmark `--gemm rowaxpy|blocked|packed`, `--tile BM,BN,BK,NR`).
+The default is unchanged: Direct convolution, and with Im2Col the Phase 6 row-axpy GEMM. `Blocked` tiles the loop nest and keeps a 3x16 accumulator
+tile in registers; it needs no extra workspace and is **bit-identical** to the reference. Measured end to end against the Phase 6 im2col backend in paired,
+interleaved runs it is about **1.36-1.41x** faster (an alternative loop order and a larger 4-row tile were slower; weight packing, `packed`, gave about 1% for 42.8 MiB
+extra memory and is experimental only). All SIMD in the results is MSVC's auto-vectorizer; there are no intrinsics. The test laptop switches between power states, so only interleaved
+ratios are meaningful. Details, tile search and compiler analysis: [docs/PHASE7.md](docs/PHASE7.md).

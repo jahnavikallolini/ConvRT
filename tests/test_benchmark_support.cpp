@@ -141,6 +141,16 @@ static void test_config() {
     CHECK(c.conv_backend == "direct");
     CHECK(parse({"--conv", "im2col"}, c, e) && c.conv_backend == "im2col");
     CHECK(!parse({"--conv", "winograd"}, c, e) && !parse({"--conv"}, c, e));
+    CHECK(c.gemm_backend == "rowaxpy" && !c.tile_set);
+    CHECK(parse({"--conv", "im2col", "--gemm", "blocked"}, c, e) && c.gemm_backend == "blocked" && !c.tile_set);
+    CHECK(parse({"--conv", "im2col", "--gemm", "packed", "--tile", "3,128,512,16"}, c, e) && c.tile_set && c.tile_bm == 3 && c.tile_bn == 128 && c.tile_bk == 512 && c.tile_nr == 16);
+    CHECK(!parse({"--gemm", "blocked"}, c, e) && e.find("--conv im2col") != std::string::npos);   // default conv is direct
+    CHECK(!parse({"--conv", "im2col", "--gemm", "fast"}, c, e));
+    CHECK(!parse({"--conv", "im2col", "--tile", "3,128,512,16"}, c, e));                            // tiles need a blocked GEMM
+    CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,512"}, c, e));          // too few fields
+    CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,512,16,1"}, c, e));     // too many
+    CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,x,512,16"}, c, e));
+    CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,-1,16"}, c, e));
     CHECK(parse({"--help"}, c, e) && c.help);
     CHECK(!parse({"--iterations", "0"}, c, e) && e.find("at least 1") != std::string::npos);
     CHECK(!parse({"--repetitions", "0"}, c, e));

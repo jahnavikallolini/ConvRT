@@ -142,6 +142,11 @@ Status gemm_bias_rowmajor(const float* b, u64 m, u64 k, const float* a, u64 p, c
 
 Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& bias, const ConvAttrs& a, const MutableTensorView& y, float* workspace,
                    u64 workspace_count) noexcept {
+    return conv_im2col(x, w, bias, a, y, workspace, workspace_count, GemmSelection{});
+}
+
+Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& bias, const ConvAttrs& a, const MutableTensorView& y, float* workspace,
+                   u64 workspace_count, const GemmSelection& gemm) noexcept {
     Shape expect;
     Status st = detail::conv_validate(x, w, bias, a, y, expect);
     if (!st.ok()) return st;
@@ -161,10 +166,38 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
     st = im2col_dims(x.shape, a, K, P);
     if (!st.ok()) return st;
     const u64 cout = w.shape.dims[0];
+
+    // Everything that can be rejected is rejected before the first write to y.
+    const bool packed = gemm.backend == GemmBackend::PackedBlocked;
+    if (gemm.backend != GemmBackend::RowAxpy && !packed && gemm.backend != GemmBackend::Blocked) {
+        return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
+    }
+    if (gemm.backend != GemmBackend::RowAxpy) {
+        st = validate_tiles(gemm.tiles);
+        if (!st.ok()) return st;
+    }
+    if (packed) {
+        u64 pneed = 0;
+        st = gemm_packed_floats(cout, K, gemm.tiles.bm, pneed);
+        if (!st.ok()) return st;
+        if (gemm.packed == nullptr) return make_error(StatusCode::NullPointer, kOp, "packed weights are null");
+        if (gemm.packed_count != pneed) {
+            return make_error(StatusCode::InvalidShape, kOp, "packed weights hold %llu floats but %llu are needed", static_cast<unsigned long long>(gemm.packed_count),
+                              static_cast<unsigned long long>(pneed));
+        }
+        if (ranges_overlap(gemm.packed, pneed, y.data, y.count) || ranges_overlap(gemm.packed, pneed, workspace, need) || ranges_overlap(gemm.packed, pneed, x.data, x.count)) {
+            return make_error(StatusCode::Aliasing, kOp, "packed weights overlap a tensor or the workspace");
+        }
+    }
     for (u32 n = 0; n < x.shape.dims[0]; ++n) {
         st = im2col(x, a, n, workspace, need);
         if (!st.ok()) return st;
-        st = gemm_bias_rowmajor(w.data, cout, K, workspace, P, bias.data, y.data + u64{n} * cout * P);
+        float* yn = y.data + u64{n} * cout * P;
+        switch (gemm.backend) {
+            case GemmBackend::Blocked: st = gemm_bias_blocked(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
+            case GemmBackend::PackedBlocked: st = gemm_bias_packed(gemm.packed, gemm.packed_count, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
+            default: st = gemm_bias_rowmajor(w.data, cout, K, workspace, P, bias.data, yn); break;
+        }
         if (!st.ok()) return st;
     }
     return {};

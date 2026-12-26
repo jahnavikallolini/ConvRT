@@ -29,6 +29,7 @@ struct ExecutorInspector {
     static Shape& declared_shape(Executor& e, u32 id) { return e.shapes_[id]; }
     static const std::vector<std::vector<float>>& storage(const Executor& e) { return e.storage_; }
     static const std::vector<float>& workspace(const Executor& e) { return e.workspace_; }
+    static const std::vector<float>& packed(const Executor& e) { return e.packed_; }
 };
 }  // namespace convrt::runtime
 
@@ -605,6 +606,198 @@ static void test_conv_backends() {
     CHECK(!target.valid());
 }
 
+// ---------------------------------------------------------------- Phase 7: GEMM backends (blocked, packed)
+static Executor make_executor(ConvBackend conv, GemmBackend gemm, const GemmTiles& tiles) {
+    Executor e;
+    ExecutorOptions o;
+    o.conv = conv;
+    o.gemm = gemm;
+    o.tiles = tiles;
+    EXPECT_OK(Executor::create(model(), e, o));
+    return e;
+}
+
+static void test_gemm_backends() {
+    CHECK(g_have_seed[0] && g_have_seed[1] && g_have_seed[2]);
+    if (!(g_have_seed[0] && g_have_seed[1] && g_have_seed[2])) return;
+    const GemmTiles dflt{};  // the library defaults
+    GemmTiles odd{};         // unusual tiles that divide none of the layer dimensions
+    odd.bm = 5; odd.bn = 100; odd.bk = 37; odd.nr = 8;
+    GemmTiles stream{};
+    stream.bm = 4; stream.bn = 1024; stream.bk = 64; stream.nr = 0;
+
+    Executor ref = make_executor(ConvBackend::Im2Col, GemmBackend::RowAxpy, dflt);  // Phase 6 reference GEMM
+    Executor blocked = make_executor(ConvBackend::Im2Col, GemmBackend::Blocked, dflt);
+    Executor packed = make_executor(ConvBackend::Im2Col, GemmBackend::PackedBlocked, dflt);
+    Executor blocked_odd = make_executor(ConvBackend::Im2Col, GemmBackend::Blocked, odd);
+    Executor packed_odd = make_executor(ConvBackend::Im2Col, GemmBackend::PackedBlocked, odd);
+    Executor blocked_stream = make_executor(ConvBackend::Im2Col, GemmBackend::Blocked, stream);
+    CHECK(ref.valid() && blocked.valid() && packed.valid() && blocked_odd.valid() && packed_odd.valid() && blocked_stream.valid());
+    CHECK(ref.gemm_backend() == GemmBackend::RowAxpy && blocked.gemm_backend() == GemmBackend::Blocked && packed.gemm_backend() == GemmBackend::PackedBlocked);
+    CHECK(packed_odd.gemm_tiles().bm == 5 && packed_odd.gemm_tiles().bn == 100 && packed_odd.gemm_tiles().bk == 37 && packed_odd.gemm_tiles().nr == 8);
+
+    // memory: blocked kernels need no extra workspace; only PackedBlocked owns a copy of the Conv weights, padded to whole panels
+    CHECK(blocked.workspace_bytes() == ref.workspace_bytes() && packed.workspace_bytes() == ref.workspace_bytes() && ref.workspace_bytes() > 0);
+    CHECK(blocked.storage_bytes() == ref.storage_bytes() && packed.storage_bytes() == ref.storage_bytes());
+    CHECK(ref.packed_weight_bytes() == 0 && blocked.packed_weight_bytes() == 0 && ref.packing_nanoseconds() == 0 && blocked.packing_nanoseconds() == 0);
+    CHECK(ExecutorInspector::packed(ref).empty() && ExecutorInspector::packed(blocked).empty());
+    auto expected_packed_bytes = [](u32 bm) {
+        u64 floats = 0;
+        for (const cm::NodeInfo& nd : model().nodes()) {
+            if (nd.op != cm::OpType::Conv) continue;
+            const Shape w = shape_of_tensor(model().tensors()[nd.inputs[1]]);
+            u64 count = 0;
+            element_count(w, count);
+            const u64 cout = w.dims[0], k = count / cout;
+            floats += ((cout + bm - 1) / bm) * bm * k;
+        }
+        return floats * sizeof(float);
+    };
+    CHECK(packed.packed_weight_bytes() == expected_packed_bytes(3) && packed_odd.packed_weight_bytes() == expected_packed_bytes(5));
+    CHECK(packed.packing_nanoseconds() > 0 && ExecutorInspector::packed(packed).size() * sizeof(float) == packed.packed_weight_bytes());
+    std::printf("  packed weights: %.2f MiB (bm=3), %.2f MiB (bm=5); packing took %.1f ms\n", static_cast<double>(packed.packed_weight_bytes()) / 1048576.0,
+                static_cast<double>(packed_odd.packed_weight_bytes()) / 1048576.0, static_cast<double>(packed.packing_nanoseconds()) / 1e6);
+    const float* packed_ptr = ExecutorInspector::packed(packed).data();
+    const float* ws_ptr = ExecutorInspector::workspace(blocked).data();
+
+    // synthetic inputs, seeds 0-2: every intermediate tensor (so every non-Conv operator too) and the logits are bit-identical to the reference
+    Executor* candidates[] = {&blocked, &packed, &blocked_odd, &packed_odd, &blocked_stream};
+    const char* names[] = {"blocked", "packed", "blocked (odd tiles)", "packed (odd tiles)", "blocked (streaming)"};
+    const int n_candidates = 5;
+    for (int sd = 0; sd < 3; ++sd) {
+        TensorView orf;
+        EXPECT_OK(ref.run(view_of(g_seed[sd].input, input_shape()), orf));
+        const Vec ref_logits = copy_of(orf);
+        for (int c = 0; c < n_candidates; ++c) {
+            if (sd > 0 && c >= 2) continue;  // the odd-tile and streaming variants run seed 0 only: they are slower and exercise the same code
+            TensorView o;
+            EXPECT_OK(candidates[c]->run(view_of(g_seed[sd].input, input_shape()), o));
+            u64 compared = 0;
+            CHECK(all_tensors_identical(ref, *candidates[c], &compared) && compared == 49);
+            CHECK(bits_equal(copy_of(o), ref_logits));
+            const Err vs_torch = error_of(o.data, g_seed[sd].logits);
+            std::printf("  seed %d %-20s vs PyTorch logits: max abs %.3e mean abs %.3e; vs reference im2col: bit-identical\n", sd, names[c], vs_torch.max_abs, vs_torch.mean_abs);
+            CHECK(vs_torch.max_abs < 1e-3 && argmax(o.data, 1000) == argmax(g_seed[sd].logits.data(), 1000));
+        }
+    }
+#ifdef NDEBUG
+    {   // the Direct backend too (slow in Debug, where it adds minutes; there it is covered through the identical Phase 6 comparison above)
+        Executor direct = make_executor(ConvBackend::Direct, GemmBackend::RowAxpy, dflt);
+        TensorView od, ob;
+        EXPECT_OK(direct.run(view_of(g_seed[0].input, input_shape()), od));
+        EXPECT_OK(blocked.run(view_of(g_seed[0].input, input_shape()), ob));
+        CHECK(all_tensors_identical(direct, blocked) && bits_equal(copy_of(od), copy_of(ob)));
+    }
+#endif
+
+    // intermediate stages vs PyTorch for the blocked and packed executors (seed 0), at the same tolerance as the other backends
+    {
+        const char* stage_files[] = {"stem_relu", "stem_maxpool", "layer1", "layer2", "layer3", "layer4", "avgpool"};
+        const u32 stage_ids[] = {kStemRelu, kStemPool, kLayer1, kLayer2, kLayer3, kLayer4, kAvgPool};
+        TensorView o;
+        EXPECT_OK(blocked.run(view_of(g_seed[0].input, input_shape()), o));
+        EXPECT_OK(packed.run(view_of(g_seed[0].input, input_shape()), o));
+        for (int i = 0; i < 7; ++i) {
+            Npy r;
+            if (!read_npy(g_ref_dir + "/ref_0/" + stage_files[i] + ".npy", r)) { CHECK(false); continue; }
+            for (Executor* e : {&blocked, &packed}) {
+                const TensorView v = ExecutorInspector::view(*e, stage_ids[i]);
+                CHECK(v.data != nullptr && v.count == r.data.size());
+                if (v.data == nullptr || v.count != r.data.size()) continue;
+                const Err er = error_of(v.data, r.data);
+                if (e == &blocked) std::printf("    blocked seed 0 %-13s max abs %.3e mean abs %.3e (vs PyTorch)\n", stage_files[i], er.max_abs, er.mean_abs);
+                CHECK(er.max_abs < 1e-4);
+            }
+        }
+    }
+
+    // real images
+#ifdef NDEBUG
+    const int n_images = 10;
+#else
+    const int n_images = 2;
+#endif
+    int agree = 0, n = 0;
+    double worst = 0;
+    for (int i = 0; i < n_images; ++i) {
+        char idx[8];
+        std::snprintf(idx, sizeof idx, "%02d", i);
+        Case c;
+        if (!load_case(g_img_dir + "/input_" + idx + ".npy", g_img_dir + "/logits_" + idx + ".npy", c)) { CHECK(false); continue; }
+        TensorView orf, ob, op;
+        EXPECT_OK(ref.run(view_of(c.input, input_shape()), orf));
+        EXPECT_OK(blocked.run(view_of(c.input, input_shape()), ob));
+        EXPECT_OK(packed.run(view_of(c.input, input_shape()), op));
+        CHECK(bits_equal(copy_of(orf), copy_of(ob)) && bits_equal(copy_of(orf), copy_of(op)));
+        worst = std::max(worst, std::max(error_of(ob.data, c.logits).max_abs, error_of(op.data, c.logits).max_abs));
+        agree += argmax(ob.data, 1000) == argmax(c.logits.data(), 1000) && argmax(op.data, 1000) == argmax(c.logits.data(), 1000) && argmax(orf.data, 1000) == argmax(ob.data, 1000);
+        ++n;
+    }
+    std::printf("  %d real images: blocked and packed worst max abs vs PyTorch %.3e, top-1 agreement (reference, blocked, packed, PyTorch) %d/%d\n", n, worst, agree, n);
+    CHECK(n == n_images && worst < 1e-3 && agree == n);
+
+    // repeated inference reuses the workspace and the packed weights; nothing is reallocated
+    CHECK(ExecutorInspector::packed(packed).data() == packed_ptr && ExecutorInspector::workspace(blocked).data() == ws_ptr);
+
+    // the input may not overlap the workspace of a blocked executor; no output view is left
+    {
+        const auto& wsv = ExecutorInspector::workspace(blocked);
+        TensorView o;
+        EXPECT_ERROR(blocked.run(TensorView{wsv.data(), input_shape(), 150528}, o), StatusCode::Aliasing, "workspace");
+        CHECK(o.data == nullptr);
+    }
+    // profiling changes no bit with a blocked GEMM
+    {
+        TensorView o1, o2;
+        EXPECT_OK(blocked.run(view_of(g_seed[1].input, input_shape()), o1));
+        const Vec plain = copy_of(o1);
+        EXPECT_OK(blocked.enable_profiling(true));
+        EXPECT_OK(blocked.run(view_of(g_seed[1].input, input_shape()), o2));
+        CHECK(bits_equal(plain, copy_of(o2)) && blocked.node_nanoseconds().size() == 49);
+        EXPECT_OK(blocked.enable_profiling(false));
+    }
+    // moving carries the backend, the tiles and the packed weights; the moved-from executor owns none of them
+    {
+        const u64 pbytes = packed.packed_weight_bytes();
+        Executor moved = std::move(packed);
+        CHECK(moved.gemm_backend() == GemmBackend::PackedBlocked && moved.packed_weight_bytes() == pbytes && ExecutorInspector::packed(moved).data() == packed_ptr);
+        CHECK(packed.packed_weight_bytes() == 0 && packed.packing_nanoseconds() == 0 && packed.gemm_backend() == GemmBackend::RowAxpy && !packed.valid());
+        TensorView o;
+        EXPECT_OK(moved.run(view_of(g_seed[2].input, input_shape()), o));
+        CHECK(error_of(o.data, g_seed[2].logits).max_abs < 1e-3);
+    }
+    // invalid option combinations are refused and leave the destination untouched
+    {
+        Executor target;
+        ExecutorOptions o;
+        o.conv = ConvBackend::Direct;
+        o.gemm = GemmBackend::Blocked;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "Im2Col");
+        o.gemm = GemmBackend::PackedBlocked;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "Im2Col");
+        o.conv = ConvBackend::Im2Col;
+        o.gemm = static_cast<GemmBackend>(9);
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "GEMM backend");
+        o.gemm = GemmBackend::Blocked;
+        o.tiles.bm = 0;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "bm");
+        o.tiles = GemmTiles{};
+        o.tiles.bm = 9;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "bm");
+        o.tiles = GemmTiles{};
+        o.tiles.nr = 12;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "nr");
+        o.gemm = GemmBackend::PackedBlocked;
+        o.tiles = GemmTiles{};
+        o.tiles.bk = 0;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "bk");
+        CHECK(!target.valid());
+        // the default options are unchanged: Direct convolution, row-axpy GEMM
+        ExecutorOptions defaults;
+        CHECK(defaults.conv == ConvBackend::Direct && defaults.gemm == GemmBackend::RowAxpy);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::printf("usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>\n");
@@ -633,6 +826,7 @@ int main(int argc, char** argv) {
         {"storage and aliasing", test_storage_and_aliasing},
         {"error propagation", test_error_paths},
         {"conv backends", test_conv_backends},
+        {"gemm backends", test_gemm_backends},
     };
     for (const Group& g : groups) {
         ++g_groups;

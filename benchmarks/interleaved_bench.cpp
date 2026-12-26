@@ -1,0 +1,179 @@
+// Paired end-to-end comparison of Im2Col GEMM backends (Phase 7). One Model, one Executor per backend, one fixed input.
+// Round r runs every backend once, back to back, in a rotating order; the speedup of a backend over the reference is the
+// median over rounds of (reference time of that round / backend time of that round). Because the runs of a round are
+// seconds apart at most, they see the same machine state (frequency, core type, thermal state), which makes the ratio
+// far more reliable than the ratio of two separately measured means on a laptop. Not run by CTest.
+//
+//   convrt_interleaved_bench --model resnet18.cvrt --rounds 30 --output report.json
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "benchmark_support.h"
+#include "model/loader.h"
+#include "platform/env_probe.h"
+#include "runtime/executor.h"
+
+namespace cb = convrt::bench;
+namespace cm = convrt::model;
+namespace cr = convrt::runtime;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+struct Backend {
+    std::string name;
+    cr::ExecutorOptions options;
+    cr::Executor ex;
+    std::vector<double> ms;
+    std::string checksum;
+    double create_ms = 0;
+};
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
+    int rounds = 30, warmup = 2;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--model" && i + 1 < argc) model_path = argv[++i];
+        else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
+        else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
+        else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
+        else {
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--output report.json]\n");
+            return 2;
+        }
+    }
+    if (rounds < 1 || rounds > 10000 || warmup < 0) return 2;
+
+    cm::LoadResult loaded = cm::load_model(model_path);
+    if (!loaded.ok()) {
+        std::fprintf(stderr, "model load failed: %s\n", loaded.error.message.c_str());
+        return 1;
+    }
+    std::uint64_t file_size = 0;
+    const std::string sha = cb::sha256_file_hex(model_path, file_size);
+
+    std::vector<std::unique_ptr<Backend>> backends;
+    auto add = [&](const char* name, cr::GemmBackend g, cr::GemmTiles t) {
+        auto b = std::make_unique<Backend>();
+        b->name = name;
+        b->options.conv = cr::ConvBackend::Im2Col;
+        b->options.gemm = g;
+        b->options.tiles = t;
+        backends.push_back(std::move(b));
+    };
+    add("phase6 reference (rowaxpy)", cr::GemmBackend::RowAxpy, cr::GemmTiles{});
+    add("blocked 3,128,512,16", cr::GemmBackend::Blocked, cr::GemmTiles{});
+    add("packed  3,128,512,16", cr::GemmBackend::PackedBlocked, cr::GemmTiles{});
+    add("blocked 4,128,128,16 (spills)", cr::GemmBackend::Blocked, cr::GemmTiles{4, 128, 128, 16});
+    add("blocked streaming 4,1024,64", cr::GemmBackend::Blocked, cr::GemmTiles{4, 1024, 64, 0});
+
+    for (auto& b : backends) {
+        const auto t0 = Clock::now();
+        const cr::Status st = cr::Executor::create(*loaded.model, b->ex, b->options);
+        b->create_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        if (!st.ok()) {
+            std::fprintf(stderr, "create failed (%s): %s\n", b->name.c_str(), st.what());
+            return 1;
+        }
+    }
+    const std::vector<float> input = cb::make_input(150528, 0);
+    cr::Shape shape;
+    cr::make_shape({1, 3, 224, 224}, shape);
+    cr::TensorView in;
+    cr::make_view(input.data(), shape, in);
+
+    auto run_once = [&](Backend& b, double* ms) {
+        cr::TensorView out;
+        const auto t0 = Clock::now();
+        const cr::Status st = b.ex.run(in, out);
+        const auto t1 = Clock::now();
+        if (!st.ok()) { std::fprintf(stderr, "run failed (%s): %s\n", b.name.c_str(), st.what()); return false; }
+        const std::string c = cb::fnv1a64_hex(out.data, out.count);
+        if (b.checksum.empty()) b.checksum = c;
+        else if (b.checksum != c) { std::fprintf(stderr, "checksum changed (%s)\n", b.name.c_str()); return false; }
+        if (ms) *ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        return true;
+    };
+    for (int w = 0; w < warmup; ++w)
+        for (auto& b : backends) if (!run_once(*b, nullptr)) return 1;
+
+    const std::size_t nb = backends.size();
+    for (int r = 0; r < rounds; ++r) {
+        for (std::size_t k = 0; k < nb; ++k) {  // rotate the starting backend so no backend always follows the same one
+            Backend& b = *backends[(static_cast<std::size_t>(r) + k) % nb];
+            double ms = 0;
+            if (!run_once(b, &ms)) return 1;
+            b.ms.resize(static_cast<std::size_t>(r) + 1);
+            b.ms[static_cast<std::size_t>(r)] = ms;
+        }
+    }
+    for (auto& b : backends)
+        if (b->checksum != backends[0]->checksum) { std::fprintf(stderr, "outputs differ: %s\n", b->name.c_str()); return 1; }
+
+    const convrt::platform::EnvInfo env = convrt::platform::probe_environment();
+    std::printf("paired end-to-end comparison, %d rounds, %d warm-up passes, checksum %s identical for all backends\n", rounds, warmup, backends[0]->checksum.c_str());
+    std::printf("CPU: %s\n\n", env.cpu_name.c_str());
+    std::printf("%-34s %9s %9s %9s %9s %9s | %-22s %s\n", "backend", "mean", "median", "p95", "min", "stddev", "paired speedup median", "[min .. max] over rounds");
+    cb::JsonWriter j;
+    j.begin_object();
+    j.field("schema", "convrt-interleaved-1");
+    j.field("timestamp_utc", cb::utc_timestamp());
+    j.field("cpu", env.cpu_name);
+    j.field("compiler", env.compiler);
+    j.field("model_sha256", sha);
+    j.field("rounds", rounds);
+    j.field("warmup_passes", warmup);
+    j.field("output_checksum_fnv1a64", backends[0]->checksum);
+    j.field("note", "each round runs every backend once in rotating order; speedup = median over rounds of reference_ms/backend_ms for the same round");
+    j.key("backends");
+    j.begin_array();
+    for (auto& b : backends) {
+        cb::Stats s;
+        std::string err;
+        cb::compute_stats(b->ms, s, err);
+        std::vector<double> ratios;
+        for (int r = 0; r < rounds; ++r) ratios.push_back(backends[0]->ms[static_cast<std::size_t>(r)] / b->ms[static_cast<std::size_t>(r)]);
+        std::sort(ratios.begin(), ratios.end());
+        const double med = ratios.size() % 2 ? ratios[ratios.size() / 2] : 0.5 * (ratios[ratios.size() / 2 - 1] + ratios[ratios.size() / 2]);
+        std::printf("%-34s %9.1f %9.1f %9.1f %9.1f %9.1f | %20.3fx   [%.3f .. %.3f]\n", b->name.c_str(), s.mean, s.median, s.p95, s.min, s.stddev, med, ratios.front(), ratios.back());
+        j.begin_object();
+        j.field("name", b->name);
+        j.field("gemm_backend", std::string(cr::to_string(b->options.gemm)));
+        j.field("tile_bm", b->options.tiles.bm);
+        j.field("tile_bn", b->options.tiles.bn);
+        j.field("tile_bk", b->options.tiles.bk);
+        j.field("tile_nr", b->options.tiles.nr);
+        j.field("executor_create_ms", b->create_ms);
+        j.field("packed_weight_bytes", b->ex.packed_weight_bytes());
+        j.field("workspace_bytes", b->ex.workspace_bytes());
+        j.field("mean_ms", s.mean);
+        j.field("median_ms", s.median);
+        j.field("p95_ms", s.p95);
+        j.field("min_ms", s.min);
+        j.field("stddev_ms", s.stddev);
+        j.field("paired_speedup_median", med);
+        j.field("paired_speedup_min", ratios.front());
+        j.field("paired_speedup_max", ratios.back());
+        j.key("samples_ms");
+        j.begin_array();
+        for (double v : b->ms) j.value(v);
+        j.end_array();
+        j.end_object();
+    }
+    j.end_array();
+    j.end_object();
+    if (!out_path.empty()) {
+        std::ofstream f(out_path, std::ios::binary | std::ios::trunc);
+        f << j.str() << "\n";
+        if (!f) return 1;
+        std::printf("\nreport written to %s\n", out_path.c_str());
+    }
+    return 0;
+}

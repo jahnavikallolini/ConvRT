@@ -8,6 +8,7 @@
 // A[k][p] = x[n][ci][oh*sh - pad_top + kh*dil_h][ow*sw - pad_left + kw*dil_w], or 0 where that coordinate is padding.
 // The weights [Cout,Cin,Kh,Kw] are already the row-major matrix B[Cout][K], so Y[Cout][P] = B * A is exactly the NCHW
 // output slice of batch element n: no remapping is needed.
+#include "runtime/operators/gemm_blocked.h"
 #include "runtime/operators/operators.h"
 
 namespace convrt::runtime {
@@ -33,5 +34,18 @@ Status gemm_bias_rowmajor(const float* b, u64 m, u64 k, const float* a, u64 p, c
 // at least im2col_workspace_floats() floats; it must not overlap any tensor. Nothing is written to y on failure.
 Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& bias, const model::ConvAttrs& attrs,
                    const MutableTensorView& y, float* workspace, u64 workspace_count) noexcept;
+
+// Phase 7: the same convolution with a selectable GEMM. RowAxpy is exactly the overload above. Blocked uses
+// gemm_bias_blocked on the model's weights. PackedBlocked needs `packed` = gemm_pack_weights() of this convolution's weight
+// matrix [Cout][K] with panel height tiles.bm (packed_count floats); it is read-only and must not overlap any other buffer.
+// All three give bit-identical results. Nothing is written to y on failure.
+struct GemmSelection {
+    GemmBackend backend = GemmBackend::RowAxpy;
+    GemmTiles tiles;                    // ignored by RowAxpy
+    const float* packed = nullptr;      // PackedBlocked only
+    u64 packed_count = 0;
+};
+Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& bias, const model::ConvAttrs& attrs,
+                   const MutableTensorView& y, float* workspace, u64 workspace_count, const GemmSelection& gemm) noexcept;
 
 }  // namespace convrt::runtime

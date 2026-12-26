@@ -70,6 +70,7 @@ add_library(convrt_runtime STATIC
     src/runtime/executor.cpp
     src/runtime/operators/conv.cpp
     src/runtime/operators/conv_im2col.cpp
+    src/runtime/operators/gemm_blocked.cpp
     src/runtime/operators/relu_add.cpp
     src/runtime/operators/maxpool.cpp
     src/runtime/operators/gemm_reduce_reshape.cpp)
@@ -122,3 +123,20 @@ add_executable(test_im2col tests/test_im2col.cpp)
 target_link_libraries(test_im2col PRIVATE convrt_runtime)
 target_compile_options(test_im2col PRIVATE /W4)
 add_test(NAME im2col COMMAND test_im2col)
+
+# ---- Phase 7: cache-blocked scalar GEMM (still no SIMD intrinsics / BLAS / OpenMP). The GEMM micro-benchmark is a
+# measurement tool and is never run by CTest.
+add_executable(convrt_gemm_bench benchmarks/gemm_bench.cpp)
+target_link_libraries(convrt_gemm_bench PRIVATE convrt_runtime)
+target_compile_options(convrt_gemm_bench PRIVATE /W4)
+
+add_executable(test_gemm_blocked tests/test_gemm_blocked.cpp)
+target_link_libraries(test_gemm_blocked PRIVATE convrt_runtime)
+target_compile_options(test_gemm_blocked PRIVATE /W4)
+add_test(NAME gemm_blocked COMMAND test_gemm_blocked)
+
+# Paired end-to-end comparison of the GEMM backends (measurement tool, never run by CTest).
+add_executable(convrt_interleaved_bench benchmarks/interleaved_bench.cpp)
+target_link_libraries(convrt_interleaved_bench PRIVATE convrt_bench_support convrt_runtime convrt_platform)
+target_compile_options(convrt_interleaved_bench PRIVATE /W4)
+target_compile_definitions(convrt_interleaved_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

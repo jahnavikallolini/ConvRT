@@ -88,7 +88,7 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output" || a == "--conv";
+                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -114,6 +114,35 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             c.conv_backend = v;
             continue;
         }
+        if (a == "--gemm") {
+            if (v != "rowaxpy" && v != "blocked" && v != "packed") {
+                error = "invalid value '" + v + "' for --gemm (expected rowaxpy, blocked or packed)";
+                return false;
+            }
+            c.gemm_backend = v;
+            continue;
+        }
+        if (a == "--tile") {  // BM,BN,BK,NR
+            std::uint64_t t[4] = {0, 0, 0, 0};
+            std::size_t pos = 0;
+            bool good = true;
+            for (int f = 0; f < 4 && good; ++f) {
+                const std::size_t end = v.find(',', pos);
+                const std::string part = v.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+                good = parse_u64(part, UINT32_MAX, t[f]) && (f == 3 ? end == std::string::npos : end != std::string::npos);
+                pos = end == std::string::npos ? v.size() : end + 1;
+            }
+            if (!good) {
+                error = "invalid value '" + v + "' for --tile (expected BM,BN,BK,NR, e.g. 3,128,512,16)";
+                return false;
+            }
+            c.tile_set = true;
+            c.tile_bm = static_cast<std::uint32_t>(t[0]);
+            c.tile_bn = static_cast<std::uint32_t>(t[1]);
+            c.tile_bk = static_cast<std::uint32_t>(t[2]);
+            c.tile_nr = static_cast<std::uint32_t>(t[3]);
+            continue;
+        }
         std::uint64_t n = 0;
         if (!parse_u64(v, a == "--seed" ? UINT64_MAX : kMaxCount, n)) {
             error = "invalid value '" + v + "' for " + a + " (expected a non-negative integer" + (a == "--seed" ? ")" : " up to 1000000)");
@@ -128,6 +157,14 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
         } else if (a == "--iterations") c.iterations = static_cast<std::uint32_t>(n);
         else c.repetitions = static_cast<std::uint32_t>(n);
     }
+    if (c.gemm_backend != "rowaxpy" && c.conv_backend != "im2col") {
+        error = "--gemm " + c.gemm_backend + " requires --conv im2col";
+        return false;
+    }
+    if (c.tile_set && c.gemm_backend == "rowaxpy") {
+        error = "--tile requires --gemm blocked or --gemm packed";
+        return false;
+    }
     out = c;
     return true;
 }
@@ -141,6 +178,8 @@ std::string usage() {
            "  --profile-iterations <n>  separate profiled runs per repetition, 0 skips profiling (default 3)\n"
            "  --seed <n>                input seed (default 0)\n"
            "  --conv <direct|im2col>    convolution backend (default direct)\n"
+           "  --gemm <rowaxpy|blocked|packed>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col)\n"
+           "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";
 }

@@ -25,6 +25,10 @@ namespace convrt::runtime {
 // Construction options. The default reproduces the Phase 4 behaviour exactly.
 struct ExecutorOptions {
     ConvBackend conv = ConvBackend::Direct;  // Direct: reference loops; Im2Col: im2col + scalar GEMM (needs a workspace)
+    // Phase 7. Only meaningful with conv == Im2Col (any other GEMM backend with Direct is rejected). RowAxpy, the default,
+    // is the Phase 6 GEMM. PackedBlocked packs every Conv weight matrix once, in create(); the executor owns the copy.
+    GemmBackend gemm = GemmBackend::RowAxpy;
+    GemmTiles tiles;                         // used by Blocked and PackedBlocked
 };
 
 struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
@@ -44,6 +48,11 @@ public:
             output_id_ = other.output_id_;
             storage_bytes_ = other.storage_bytes_;
             backend_ = other.backend_;
+            gemm_ = other.gemm_;
+            tiles_ = other.tiles_;
+            packed_ = std::move(other.packed_);
+            packed_offset_ = std::move(other.packed_offset_);
+            packing_ns_ = other.packing_ns_;
             workspace_ = std::move(other.workspace_);
             profiling_ = other.profiling_;
             node_ns_ = std::move(other.node_ns_);
@@ -54,6 +63,11 @@ public:
             other.input_shape_ = other.output_shape_ = Shape{};
             other.storage_bytes_ = 0;
             other.backend_ = ConvBackend::Direct;
+            other.gemm_ = GemmBackend::RowAxpy;
+            other.tiles_ = GemmTiles{};
+            other.packed_.clear();
+            other.packed_offset_.clear();
+            other.packing_ns_ = 0;
             other.workspace_.clear();
             other.profiling_ = false;
             other.node_ns_.clear();
@@ -79,6 +93,11 @@ public:
     // Bytes of intermediate storage owned by this executor.
     std::uint64_t storage_bytes() const noexcept { return storage_bytes_; }
     ConvBackend conv_backend() const noexcept { return backend_; }
+    GemmBackend gemm_backend() const noexcept { return gemm_; }
+    const GemmTiles& gemm_tiles() const noexcept { return tiles_; }
+    // Bytes of packed weight copies owned by the executor (0 unless gemm == PackedBlocked) and the time create() spent packing them.
+    std::uint64_t packed_weight_bytes() const noexcept { return static_cast<std::uint64_t>(packed_.size()) * sizeof(float); }
+    std::uint64_t packing_nanoseconds() const noexcept { return packing_ns_; }
     // Bytes of the shared im2col workspace (0 for the Direct backend); not included in storage_bytes().
     std::uint64_t workspace_bytes() const noexcept { return static_cast<std::uint64_t>(workspace_.size()) * sizeof(float); }
 
@@ -108,6 +127,11 @@ private:
     std::uint64_t storage_bytes_ = 0;
     ConvBackend backend_ = ConvBackend::Direct;
     std::vector<float> workspace_;              // shared im2col scratch (Im2Col backend only)
+    GemmBackend gemm_ = GemmBackend::RowAxpy;
+    GemmTiles tiles_;
+    std::vector<float> packed_;                 // all packed Conv weight matrices, back to back (PackedBlocked only)
+    std::vector<std::uint64_t> packed_offset_;  // per node index: float offset of its packed matrix in packed_ (unused entries: ~0)
+    std::uint64_t packing_ns_ = 0;
     bool profiling_ = false;
     std::vector<std::uint64_t> node_ns_;        // per-node nanoseconds of the last run (profiling only)
     std::vector<Shape> shapes_;                 // declared shape of every tensor id
