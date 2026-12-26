@@ -95,10 +95,10 @@ Status infer_shape(const cm::NodeInfo& nd, const std::vector<Shape>& shapes, Sha
 }  // namespace
 
 // ------------------------------------------------------------------------------------ construction
-Status Executor::create(const cm::Model& model, Executor& out) noexcept {
+Status Executor::create(const cm::Model& model, Executor& out, const ExecutorOptions& options) noexcept {
     try {
         Executor e;
-        const Status st = e.build(model);
+        const Status st = e.build(model, options);
         if (!st.ok()) return st;
         out = std::move(e);
         return {};
@@ -109,7 +109,11 @@ Status Executor::create(const cm::Model& model, Executor& out) noexcept {
     }
 }
 
-Status Executor::build(const cm::Model& m) {
+Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
+    if (options.conv != ConvBackend::Direct && options.conv != ConvBackend::Im2Col) {
+        return make_error(StatusCode::InvalidParameter, kOp, "unknown convolution backend");
+    }
+    backend_ = options.conv;
     if (m.empty() || m.nodes().empty()) {
         return make_error(StatusCode::InvalidParameter, kOp, "model is empty (default-constructed or moved-from)");
     }
@@ -148,6 +152,7 @@ Status Executor::build(const cm::Model& m) {
     // Walk the nodes in file order (the format guarantees topological order); check every reference and shape and
     // allocate each node's output, so that run() can neither discover a structural problem nor allocate.
     std::uint64_t total_bytes = 0;
+    std::uint64_t workspace_floats = 0;  // largest im2col matrix over all Conv nodes (they run one at a time)
     for (const cm::NodeInfo& nd : m.nodes()) {
         static constexpr cm::u32 kArity[8] = {0, 3, 1, 2, 1, 3, 1, 1};  // by OpType: Conv 3, Relu 1, Add 2, MaxPool 1, Gemm 3, ReduceMean 1, Reshape 1
         const auto op_index = static_cast<cm::u32>(nd.op);
@@ -171,6 +176,12 @@ Status Executor::build(const cm::Model& m) {
             return in_node(make_error(StatusCode::ShapeMismatch, kOp, "operator produces %s but the model declares %s", describe(expect).text,
                                       describe(shapes_[nd.output]).text), nd);
         }
+        if (nd.op == cm::OpType::Conv && backend_ == ConvBackend::Im2Col) {
+            u64 floats = 0;
+            st = im2col_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), floats);
+            if (!st.ok()) return in_node(st, nd);
+            workspace_floats = std::max(workspace_floats, floats);
+        }
         if (nd.op != cm::OpType::Reshape) {  // Reshape outputs alias their input and need no storage
             u64 count = 0, bytes = 0;
             element_count(shapes_[nd.output], count);
@@ -184,6 +195,12 @@ Status Executor::build(const cm::Model& m) {
     }
     for (std::size_t id = 0; id < n; ++id) {
         if (!defined[id]) return make_error(StatusCode::InvalidParameter, kOp, "tensor %zu is never produced", id);
+    }
+    if (workspace_floats > 0) {
+        std::uint64_t bytes = 0;
+        const Status ws = detail::checked_float_bytes(workspace_floats, bytes);
+        if (!ws.ok()) return ws;
+        workspace_.assign(static_cast<std::size_t>(workspace_floats), 0.0f);  // may throw bad_alloc: handled in create()
     }
     storage_bytes_ = total_bytes;
     model_ = &m;
@@ -200,6 +217,9 @@ Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     if (!st.ok()) return st;
     if (input.shape != input_shape_) {
         return make_error(StatusCode::ShapeMismatch, kOp, "input shape %s, the model requires %s", describe(input.shape).text, describe(input_shape_).text);
+    }
+    if (!workspace_.empty() && ranges_overlap(input.data, input.count, workspace_.data(), workspace_.size())) {
+        return make_error(StatusCode::Aliasing, kOp, "input overlaps the executor's workspace");
     }
     for (const auto& buf : storage_) {  // feeding a view of a previous result back in would let the run overwrite its own input
         if (!buf.empty() && ranges_overlap(input.data, input.count, buf.data(), buf.size())) {
@@ -278,7 +298,8 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
         case cm::OpType::Conv: {
             const auto* a = attrs_of<cm::ConvAttrs>(nd);
             if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
-            st = conv(in[0], in[1], in[2], *a, y);
+            st = backend_ == ConvBackend::Im2Col ? conv_im2col(in[0], in[1], in[2], *a, y, workspace_.data(), workspace_.size())
+                                                 : conv(in[0], in[1], in[2], *a, y);
             break;
         }
         case cm::OpType::Relu: st = relu(in[0], y); break;

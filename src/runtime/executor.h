@@ -17,9 +17,15 @@
 #include <vector>
 
 #include "model/model.h"
+#include "runtime/operators/conv_im2col.h"
 #include "runtime/tensor.h"
 
 namespace convrt::runtime {
+
+// Construction options. The default reproduces the Phase 4 behaviour exactly.
+struct ExecutorOptions {
+    ConvBackend conv = ConvBackend::Direct;  // Direct: reference loops; Im2Col: im2col + scalar GEMM (needs a workspace)
+};
 
 struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
 
@@ -37,6 +43,8 @@ public:
             input_id_ = other.input_id_;
             output_id_ = other.output_id_;
             storage_bytes_ = other.storage_bytes_;
+            backend_ = other.backend_;
+            workspace_ = std::move(other.workspace_);
             profiling_ = other.profiling_;
             node_ns_ = std::move(other.node_ns_);
             shapes_ = std::move(other.shapes_);
@@ -45,6 +53,8 @@ public:
             other.model_ = nullptr;
             other.input_shape_ = other.output_shape_ = Shape{};
             other.storage_bytes_ = 0;
+            other.backend_ = ConvBackend::Direct;
+            other.workspace_.clear();
             other.profiling_ = false;
             other.node_ns_.clear();
             other.shapes_.clear();
@@ -58,7 +68,9 @@ public:
 
     // Validates the whole graph (tensor references, kinds, every node's attributes and output shape) and allocates
     // all intermediate storage. Nothing is executed. On failure `out` is left unchanged.
-    static Status create(const model::Model& model, Executor& out) noexcept;
+    // With ConvBackend::Im2Col one shared workspace, sized for the largest im2col matrix of any Conv node, is allocated here
+    // (run() never allocates); with Direct no workspace exists.
+    static Status create(const model::Model& model, Executor& out, const ExecutorOptions& options = {}) noexcept;
 
     bool valid() const noexcept { return model_ != nullptr; }
     const Shape& input_shape() const noexcept { return input_shape_; }
@@ -66,6 +78,9 @@ public:
     std::size_t node_count() const noexcept { return model_ != nullptr ? model_->nodes().size() : 0; }
     // Bytes of intermediate storage owned by this executor.
     std::uint64_t storage_bytes() const noexcept { return storage_bytes_; }
+    ConvBackend conv_backend() const noexcept { return backend_; }
+    // Bytes of the shared im2col workspace (0 for the Direct backend); not included in storage_bytes().
+    std::uint64_t workspace_bytes() const noexcept { return static_cast<std::uint64_t>(workspace_.size()) * sizeof(float); }
 
     // Executes every node in order. `input` must have exactly input_shape(). On success `output` views the logits
     // (see the lifetime rules above); on failure `output` is reset to an empty view and the Status carries the node
@@ -84,13 +99,15 @@ public:
 private:
     friend struct ExecutorInspector;
 
-    Status build(const model::Model& model);
+    Status build(const model::Model& model, const ExecutorOptions& options);
     Status execute_node(const model::NodeInfo& node) noexcept;
 
     const model::Model* model_ = nullptr;
     Shape input_shape_, output_shape_;
     model::u32 input_id_ = 0, output_id_ = 0;
     std::uint64_t storage_bytes_ = 0;
+    ConvBackend backend_ = ConvBackend::Direct;
+    std::vector<float> workspace_;              // shared im2col scratch (Im2Col backend only)
     bool profiling_ = false;
     std::vector<std::uint64_t> node_ns_;        // per-node nanoseconds of the last run (profiling only)
     std::vector<Shape> shapes_;                 // declared shape of every tensor id

@@ -1,3 +1,4 @@
+#include "runtime/operators/conv_common.h"
 #include "runtime/operators/operators.h"
 #include "runtime/operators/window.h"
 
@@ -30,8 +31,11 @@ Status conv_output_shape(const Shape& x, const Shape& w, const ConvAttrs& a, Sha
     return make_shape({x.dims[0], w.dims[0], oh, ow}, y);
 }
 
-Status conv(const TensorView& x, const TensorView& w, const TensorView& bias, const ConvAttrs& a,
-            const MutableTensorView& y) noexcept {
+namespace detail {
+
+// Everything conv() checks before it writes: views, shapes, attributes, bias, output shape, aliasing.
+Status conv_validate(const TensorView& x, const TensorView& w, const TensorView& bias, const ConvAttrs& a,
+                     const MutableTensorView& y, Shape& expect) noexcept {
     static const char* op = "Conv";
     Status st = validate_view(x, op, "input");
     if (!st.ok()) return st;
@@ -42,7 +46,6 @@ Status conv(const TensorView& x, const TensorView& w, const TensorView& bias, co
     st = validate_view(y, op, "output");
     if (!st.ok()) return st;
 
-    Shape expect;
     st = conv_output_shape(x.shape, w.shape, a, expect);
     if (!st.ok()) return st;
     if (bias.shape.rank != 1 || bias.shape.dims[0] != w.shape.dims[0]) {
@@ -55,6 +58,16 @@ Status conv(const TensorView& x, const TensorView& w, const TensorView& bias, co
         ranges_overlap(y.data, y.count, bias.data, bias.count)) {
         return make_error(StatusCode::Aliasing, op, "output overlaps an input");
     }
+    return {};
+}
+
+}  // namespace detail
+
+Status conv(const TensorView& x, const TensorView& w, const TensorView& bias, const ConvAttrs& a,
+            const MutableTensorView& y) noexcept {
+    Shape expect;
+    const Status st = detail::conv_validate(x, w, bias, a, y, expect);
+    if (!st.ok()) return st;
 
     using i64 = std::int64_t;
     const i64 N = x.shape.dims[0], Cin = x.shape.dims[1], H = x.shape.dims[2], W = x.shape.dims[3];

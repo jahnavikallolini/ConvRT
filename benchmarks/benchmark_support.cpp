@@ -88,7 +88,7 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output";
+                           a == "--seed" || a == "--output" || a == "--conv";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -104,6 +104,14 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
                 return false;
             }
             (a == "--model" ? c.model_path : c.output_path) = v;
+            continue;
+        }
+        if (a == "--conv") {
+            if (v != "direct" && v != "im2col") {
+                error = "invalid value '" + v + "' for --conv (expected direct or im2col)";
+                return false;
+            }
+            c.conv_backend = v;
             continue;
         }
         std::uint64_t n = 0;
@@ -132,6 +140,7 @@ std::string usage() {
            "  --repetitions <n>         independent repetitions, each with a fresh Model and Executor, >= 1 (default 3)\n"
            "  --profile-iterations <n>  separate profiled runs per repetition, 0 skips profiling (default 3)\n"
            "  --seed <n>                input seed (default 0)\n"
+           "  --conv <direct|im2col>    convolution backend (default direct)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";
 }

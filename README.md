@@ -1,7 +1,7 @@
 # ConvRT
 
 Fixed-shape CPU inference runtime for ResNet-18 (C++17, MSVC, CMake, Ninja).
-Phases 0-5 are in place: scaffolding, model format and loader, tensor views and scalar reference operators, and a
+Phases 0-6 are in place: scaffolding, model format and loader, tensor views and scalar reference operators, and a
 graph executor that runs the whole network, and a benchmark framework. There is no optimised kernel yet.
 
 ## Build (from an "x64 Native Tools" / Developer PowerShell prompt, so `cl` is on PATH)
@@ -182,3 +182,12 @@ was optimised. Commands, methodology and caveats: [docs/BENCHMARKS.md](docs/BENC
 one-iteration smoke test.
 
     build\release\convrt_benchmark.exe --output benchmarks\results\baseline_release.json
+
+## Phase 6: im2col + scalar GEMM convolution
+
+`ExecutorOptions{.conv = ConvBackend::Im2Col}` (third argument of `Executor::create`, default `Direct`) runs every Conv as
+im2col followed by a scalar GEMM with a single shared 7 MiB workspace allocated at construction; the direct convolution is
+unchanged and remains the reference. The results are bit-identical to the direct backend, and in Release the end-to-end latency
+dropped from about 3.5 s to about 0.30 s (11 to 13x, measured twice). The source has no SIMD, but MSVC's default SSE2
+auto-vectorization of the GEMM loops is worth about 2 to 2.6x of that (measured by disabling it for that loop in a scratch build). Select it in the benchmark with
+`--conv im2col`. Details, layout, numbers and caveats: [docs/PHASE6.md](docs/PHASE6.md).

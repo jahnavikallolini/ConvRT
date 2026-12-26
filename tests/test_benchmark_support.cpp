@@ -138,6 +138,9 @@ static void test_config() {
     CHECK(parse({}, c, e) && c.iterations == 10 && c.repetitions == 3 && c.warmup == 2 && c.output_path.empty());
     CHECK(parse({"--warmup", "0", "--iterations", "5", "--repetitions", "2", "--seed", "18446744073709551615", "--output", "r.json", "--model", "m.cvrt", "--profile-iterations", "0"}, c, e));
     CHECK(c.warmup == 0 && c.iterations == 5 && c.repetitions == 2 && c.seed == UINT64_MAX && c.output_path == "r.json" && c.model_path == "m.cvrt" && c.profile_iterations == 0);
+    CHECK(c.conv_backend == "direct");
+    CHECK(parse({"--conv", "im2col"}, c, e) && c.conv_backend == "im2col");
+    CHECK(!parse({"--conv", "winograd"}, c, e) && !parse({"--conv"}, c, e));
     CHECK(parse({"--help"}, c, e) && c.help);
     CHECK(!parse({"--iterations", "0"}, c, e) && e.find("at least 1") != std::string::npos);
     CHECK(!parse({"--repetitions", "0"}, c, e));

@@ -69,6 +69,7 @@ add_library(convrt_runtime STATIC
     src/runtime/model_bridge.cpp
     src/runtime/executor.cpp
     src/runtime/operators/conv.cpp
+    src/runtime/operators/conv_im2col.cpp
     src/runtime/operators/relu_add.cpp
     src/runtime/operators/maxpool.cpp
     src/runtime/operators/gemm_reduce_reshape.cpp)
@@ -115,3 +116,9 @@ add_test(NAME benchmark_support COMMAND test_benchmark_support ${CMAKE_SOURCE_DI
 add_test(NAME benchmark_smoke COMMAND convrt_benchmark
     --model ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt --warmup 0 --iterations 1 --repetitions 1 --profile-iterations 1
     --output ${CMAKE_BINARY_DIR}/benchmark_smoke.json)
+
+# ---- Phase 6: im2col + scalar GEMM convolution (no SIMD, no BLAS). Self-contained tests: no model file needed.
+add_executable(test_im2col tests/test_im2col.cpp)
+target_link_libraries(test_im2col PRIVATE convrt_runtime)
+target_compile_options(test_im2col PRIVATE /W4)
+add_test(NAME im2col COMMAND test_im2col)

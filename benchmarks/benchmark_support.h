@@ -31,6 +31,7 @@ struct Config {
     std::uint32_t repetitions = 3;         // independent repetitions: fresh Model + Executor each (>= 1)
     std::uint32_t profile_iterations = 3;  // profiled runs per repetition, kept separate from the latency runs (0 = skip)
     std::uint64_t seed = 0;                // deterministic input seed
+    std::string conv_backend = "direct";   // "direct" or "im2col"
     std::string output_path;               // JSON report; empty = none
     bool help = false;
 };

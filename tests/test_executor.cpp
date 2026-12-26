@@ -15,6 +15,7 @@
 
 #include "model/loader.h"
 #include "runtime/executor.h"
+#include "runtime/model_bridge.h"
 #include "npy_reader.h"
 
 using namespace convrt::runtime;
@@ -27,6 +28,7 @@ struct ExecutorInspector {
     static TensorView view(const Executor& e, u32 id) { return id < e.views_.size() ? e.views_[id] : TensorView{}; }
     static Shape& declared_shape(Executor& e, u32 id) { return e.shapes_[id]; }
     static const std::vector<std::vector<float>>& storage(const Executor& e) { return e.storage_; }
+    static const std::vector<float>& workspace(const Executor& e) { return e.workspace_; }
 };
 }  // namespace convrt::runtime
 
@@ -462,6 +464,147 @@ static void test_error_paths() {
     CHECK(bits_equal(copy_of(out), good));
 }
 
+// ---------------------------------------------------------------- Phase 6: convolution backends
+// Every non-constant tensor of two executors that ran the same input, compared bit for bit.
+static bool all_tensors_identical(const Executor& a, const Executor& b, u64* compared = nullptr) {
+    bool same = true;
+    u64 n = 0;
+    for (const cm::TensorInfo& t : model().tensors()) {
+        if (t.kind == cm::TensorKind::Constant || t.kind == cm::TensorKind::GraphInput) continue;
+        const TensorView va = ExecutorInspector::view(a, t.id), vb = ExecutorInspector::view(b, t.id);
+        if (va.data == nullptr || vb.data == nullptr || va.count != vb.count || std::memcmp(va.data, vb.data, va.count * sizeof(float)) != 0) same = false;
+        ++n;
+    }
+    if (compared) *compared = n;
+    return same;
+}
+
+static void test_conv_backends() {
+    CHECK(g_have_seed[0] && g_have_seed[1] && g_have_seed[2]);
+    if (!(g_have_seed[0] && g_have_seed[1] && g_have_seed[2])) return;
+    Executor direct, im2col;
+    ExecutorOptions opt;
+    opt.conv = ConvBackend::Im2Col;
+    EXPECT_OK(Executor::create(model(), direct));  // default options = Direct
+    EXPECT_OK(Executor::create(model(), im2col, opt));
+    CHECK(direct.conv_backend() == ConvBackend::Direct && im2col.conv_backend() == ConvBackend::Im2Col);
+
+    // The loader does not reject NaN/Inf weights (docs/CVRT_FORMAT.md: only an optional mode may), and bit-identity of the two
+    // backends relies on finite weights and biases. Establish that this official model satisfies it.
+    {
+        bool finite_weights = true;
+        u64 scanned = 0;
+        for (const cm::TensorInfo& t : model().tensors()) {
+            if (t.kind != cm::TensorKind::Constant) continue;
+            const float* p = model().weight_data(t.id);
+            if (p == nullptr) { finite_weights = false; continue; }
+            for (u64 i = 0; i < t.num_elements; ++i) finite_weights = finite_weights && std::isfinite(p[i]);
+            scanned += t.num_elements;
+        }
+        CHECK(finite_weights && scanned > 11000000);
+    }
+
+    // workspace: none for Direct; for Im2Col one buffer sized for the largest K*P of any Conv node, outside storage_bytes()
+    u64 max_floats = 0;
+    for (const cm::NodeInfo& nd : model().nodes()) {
+        if (nd.op != cm::OpType::Conv) continue;
+        u64 f = 0;
+        EXPECT_OK(im2col_workspace_floats(shape_of_tensor(model().tensors()[nd.inputs[0]]), shape_of_tensor(model().tensors()[nd.inputs[1]]),
+                                          std::get<cm::ConvAttrs>(nd.attrs), f));
+        max_floats = std::max(max_floats, f);
+    }
+    CHECK(max_floats > 0 && direct.workspace_bytes() == 0 && ExecutorInspector::workspace(direct).empty());
+    CHECK(im2col.workspace_bytes() == max_floats * sizeof(float) && ExecutorInspector::workspace(im2col).size() == max_floats);
+    CHECK(im2col.storage_bytes() == direct.storage_bytes() && im2col.node_count() == 49);
+    std::printf("  im2col workspace %llu floats = %llu bytes (one buffer shared by all 20 Conv nodes)\n", static_cast<unsigned long long>(max_floats),
+                static_cast<unsigned long long>(im2col.workspace_bytes()));
+    const float* ws_before = ExecutorInspector::workspace(im2col).data();
+
+    const char* stage_files[] = {"stem_relu", "stem_maxpool", "layer1", "layer2", "layer3", "layer4", "avgpool"};
+    const u32 stage_ids[] = {kStemRelu, kStemPool, kLayer1, kLayer2, kLayer3, kLayer4, kAvgPool};
+    for (int sd = 0; sd < 3; ++sd) {
+        TensorView od, oi;
+        EXPECT_OK(direct.run(view_of(g_seed[sd].input, input_shape()), od));
+        EXPECT_OK(im2col.run(view_of(g_seed[sd].input, input_shape()), oi));
+        u64 compared = 0;
+        CHECK(all_tensors_identical(direct, im2col, &compared) && compared == 49);  // every intermediate, so non-Conv operators are untouched
+        CHECK(bits_equal(copy_of(od), copy_of(oi)));
+        const Err vs_direct = error_of(oi.data, copy_of(od));
+        const Err vs_torch = error_of(oi.data, g_seed[sd].logits);
+        std::printf("  seed %d: im2col vs direct max abs %.3e | im2col vs PyTorch logits max abs %.3e mean abs %.3e\n", sd, vs_direct.max_abs, vs_torch.max_abs, vs_torch.mean_abs);
+        CHECK(vs_torch.max_abs < 1e-3 && argmax(oi.data, 1000) == argmax(g_seed[sd].logits.data(), 1000));
+        if (sd == 0) {
+            for (int i = 0; i < 7; ++i) {
+                Npy ref;
+                if (!read_npy(g_ref_dir + "/ref_0/" + stage_files[i] + ".npy", ref)) { CHECK(false); continue; }
+                const TensorView v = ExecutorInspector::view(im2col, stage_ids[i]);
+                CHECK(v.data != nullptr && v.count == ref.data.size());
+                if (v.data == nullptr || v.count != ref.data.size()) continue;
+                const Err e = error_of(v.data, ref.data);
+                std::printf("    im2col seed 0 %-13s max abs %.3e  mean abs %.3e (vs PyTorch)\n", stage_files[i], e.max_abs, e.mean_abs);
+                CHECK(e.max_abs < 1e-4);  // the same tolerance as the direct backend
+            }
+        }
+    }
+    CHECK(ExecutorInspector::workspace(im2col).data() == ws_before && im2col.workspace_bytes() == max_floats * sizeof(float));  // reused, never reallocated
+
+    // real images: both backends agree with each other and with PyTorch
+#ifdef NDEBUG
+    const int n_images = 10;
+#else
+    const int n_images = 2;
+#endif
+    double worst = 0;
+    int agree = 0, n = 0;
+    for (int i = 0; i < n_images; ++i) {
+        char idx[8];
+        std::snprintf(idx, sizeof idx, "%02d", i);
+        Case c;
+        if (!load_case(g_img_dir + "/input_" + idx + ".npy", g_img_dir + "/logits_" + idx + ".npy", c)) { CHECK(false); continue; }
+        TensorView od, oi;
+        EXPECT_OK(direct.run(view_of(c.input, input_shape()), od));
+        EXPECT_OK(im2col.run(view_of(c.input, input_shape()), oi));
+        CHECK(bits_equal(copy_of(od), copy_of(oi)));
+        worst = std::max(worst, error_of(oi.data, c.logits).max_abs);
+        agree += argmax(oi.data, 1000) == argmax(c.logits.data(), 1000) && argmax(od.data, 1000) == argmax(oi.data, 1000);
+        ++n;
+    }
+    std::printf("  %d real images: im2col worst max abs vs PyTorch %.3e, top-1 agreement (direct, im2col, PyTorch) %d/%d\n", n, worst, agree, n);
+    CHECK(n == n_images && worst < 1e-3 && agree == n);
+
+    // the im2col executor's input may not overlap its workspace; failure leaves no output view
+    {
+        const auto& wsv = ExecutorInspector::workspace(im2col);
+        TensorView o;
+        EXPECT_ERROR(im2col.run(TensorView{wsv.data(), input_shape(), 150528}, o), StatusCode::Aliasing, "workspace");
+        CHECK(o.data == nullptr);
+    }
+    // profiling works with the im2col backend and changes no bit
+    {
+        TensorView o1, o2;
+        EXPECT_OK(im2col.run(view_of(g_seed[0].input, input_shape()), o1));
+        const Vec plain = copy_of(o1);
+        EXPECT_OK(im2col.enable_profiling(true));
+        EXPECT_OK(im2col.run(view_of(g_seed[0].input, input_shape()), o2));
+        CHECK(bits_equal(plain, copy_of(o2)) && im2col.node_nanoseconds().size() == 49);
+        EXPECT_OK(im2col.enable_profiling(false));
+    }
+    // moving keeps the backend and the workspace; a moved-from executor has none
+    Executor moved = std::move(im2col);
+    CHECK(moved.conv_backend() == ConvBackend::Im2Col && moved.workspace_bytes() == max_floats * sizeof(float) && im2col.workspace_bytes() == 0 && !im2col.valid());
+    {
+        TensorView o;
+        EXPECT_OK(moved.run(view_of(g_seed[1].input, input_shape()), o));
+        CHECK(error_of(o.data, g_seed[1].logits).max_abs < 1e-3);
+    }
+    // an unknown backend value is refused and the destination is untouched
+    Executor target;
+    ExecutorOptions bad;
+    bad.conv = static_cast<ConvBackend>(7);
+    EXPECT_ERROR(Executor::create(model(), target, bad), StatusCode::InvalidParameter, "backend");
+    CHECK(!target.valid());
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::printf("usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>\n");
@@ -489,6 +632,7 @@ int main(int argc, char** argv) {
         {"repeated execution", test_repeated_execution},
         {"storage and aliasing", test_storage_and_aliasing},
         {"error propagation", test_error_paths},
+        {"conv backends", test_conv_backends},
     };
     for (const Group& g : groups) {
         ++g_groups;

@@ -1,0 +1,37 @@
+#pragma once
+// im2col + scalar GEMM convolution (Phase 6). An alternative to the direct conv() of operators.h; same semantics
+// (ONNX cross-correlation, group 1, bias required) and, as it happens, the same bits (see docs/PHASE6.md).
+//
+// Layout. For one batch element n, im2col writes the row-major matrix A[K][P] (A[k*P + p]) with
+//     K = Cin*Kh*Kw,  k = (ci*Kh + kh)*Kw + kw      (the weight tensor's own flattening order)
+//     P = Hout*Wout,  p = oh*Wout + ow
+// A[k][p] = x[n][ci][oh*sh - pad_top + kh*dil_h][ow*sw - pad_left + kw*dil_w], or 0 where that coordinate is padding.
+// The weights [Cout,Cin,Kh,Kw] are already the row-major matrix B[Cout][K], so Y[Cout][P] = B * A is exactly the NCHW
+// output slice of batch element n: no remapping is needed.
+#include "runtime/operators/operators.h"
+
+namespace convrt::runtime {
+
+enum class ConvBackend { Direct, Im2Col };
+const char* to_string(ConvBackend b) noexcept;
+
+// K and P for an input [N,Cin,H,W] and the window attributes (validates the attributes and the output size, not the weights).
+Status im2col_dims(const Shape& x, const model::ConvAttrs& a, u64& k, u64& p) noexcept;
+// Floats of caller-supplied workspace conv_im2col needs for this convolution: K*P (one batch element at a time).
+// Validates the shapes exactly like conv_output_shape and rejects sizes that overflow.
+Status im2col_workspace_floats(const Shape& x, const Shape& w, const model::ConvAttrs& a, u64& floats) noexcept;
+
+// Writes A for batch element `n` into out[0 .. K*P). `out_count` must be exactly K*P. No allocation. `out` must not
+// overlap x. On failure nothing is written.
+Status im2col(const TensorView& x, const model::ConvAttrs& a, u32 n, float* out, u64 out_count) noexcept;
+
+// Y[m][p] = (sum over k of B[m][k]*A[k][p], accumulated in increasing k from 0.0f) + bias[m]. Row-major, FP32, scalar.
+// Loop order m, k, p ("row axpy"): the inner loop streams one row of A and one row of Y. On failure nothing is written.
+Status gemm_bias_rowmajor(const float* b, u64 m, u64 k, const float* a, u64 p, const float* bias, float* y) noexcept;
+
+// Same contract and validation as conv(), computed as im2col + gemm_bias_rowmajor. `workspace` is caller-owned scratch of
+// at least im2col_workspace_floats() floats; it must not overlap any tensor. Nothing is written to y on failure.
+Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& bias, const model::ConvAttrs& attrs,
+                   const MutableTensorView& y, float* workspace, u64 workspace_count) noexcept;
+
+}  // namespace convrt::runtime
