@@ -12,7 +12,13 @@ namespace convrt::runtime {
 
 using model::ConvAttrs;
 
-const char* to_string(ConvBackend b) noexcept { return b == ConvBackend::Im2Col ? "im2col" : "direct"; }
+const char* to_string(ConvBackend b) noexcept {
+    switch (b) {
+        case ConvBackend::Im2Col: return "im2col";
+        case ConvBackend::FusedIm2ColGemm: return "fused";
+        default: return "direct";
+    }
+}
 const char* to_string(Im2ColKernel k) noexcept { return k == Im2ColKernel::Optimised ? "optimised" : "reference"; }
 
 namespace {

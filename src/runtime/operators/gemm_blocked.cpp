@@ -1,4 +1,5 @@
 #include "runtime/operators/gemm_blocked.h"
+#include "runtime/operators/gemm_panel.h"
 
 #include <algorithm>
 
@@ -122,6 +123,16 @@ Status check_pointers_and_overlap(const float* b, u64 nb, const float* a, u64 na
     return {};
 }
 }  // namespace
+
+// Phase 11: the row-group loop of run() for one panel, with k relative to the panel. Same kernels (group), same per-element operation order.
+void gemm_panel_accumulate(const float* b, bool packed, u64 K, u64 k0, u64 M, const float* panel, u64 kn, u64 np, float* y, u64 ldy, const GemmTiles& t) noexcept {
+    const u64 bm = t.bm;
+    for (u64 m = 0; m < M; m += bm) {
+        const int mr = static_cast<int>(std::min(bm, M - m));
+        const BRows rows = packed ? BRows{b + (m / bm) * bm * K + k0 * bm, 1, bm} : BRows{b + m * K + k0, K, 1};
+        group(mr, rows, panel, np, y + m * ldy, ldy, 0, kn, np, t.nr);
+    }
+}
 
 Status validate_tiles(const GemmTiles& t) noexcept {
     if (t.bm < 1 || t.bm > kMaxGemmBm) return make_error(StatusCode::InvalidParameter, kOp, "tile bm=%u is outside [1, %u]", t.bm, kMaxGemmBm);

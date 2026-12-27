@@ -111,15 +111,30 @@ Status Executor::create(const cm::Model& model, Executor& out, const ExecutorOpt
 }
 
 Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
-    if (options.conv != ConvBackend::Direct && options.conv != ConvBackend::Im2Col) {
+    if (options.conv != ConvBackend::Direct && options.conv != ConvBackend::Im2Col && options.conv != ConvBackend::FusedIm2ColGemm) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown convolution backend");
     }
     backend_ = options.conv;
     if (options.gemm != GemmBackend::RowAxpy && options.gemm != GemmBackend::Blocked && options.gemm != GemmBackend::PackedBlocked && options.gemm != GemmBackend::Avx2Blocked) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
     }
-    if (options.gemm != GemmBackend::RowAxpy && options.conv != ConvBackend::Im2Col) {
-        return make_error(StatusCode::InvalidParameter, kOp, "a blocked GEMM backend needs the Im2Col convolution backend");
+    const bool fused = options.conv == ConvBackend::FusedIm2ColGemm;
+    if (options.gemm != GemmBackend::RowAxpy && options.conv != ConvBackend::Im2Col && !fused) {
+        return make_error(StatusCode::InvalidParameter, kOp, "a blocked GEMM backend needs the Im2Col or the fused convolution backend");
+    }
+    if (fused && options.gemm == GemmBackend::RowAxpy) {
+        return make_error(StatusCode::InvalidParameter, kOp, "the fused convolution backend needs a blocked GEMM (Blocked, PackedBlocked or Avx2Blocked): RowAxpy streams whole rows and has no panel form");
+    }
+    if (!fused && (options.panel_bn != 0 || options.panel_bk != 0)) {
+        return make_error(StatusCode::InvalidParameter, kOp, "panel sizes need the fused convolution backend");
+    }
+    if (fused) {
+        panel_bn_ = options.panel_bn != 0 ? options.panel_bn : kDefaultPanelBn;
+        panel_bk_ = options.panel_bk != 0 ? options.panel_bk : kDefaultPanelBk;
+        if (panel_bn_ > kMaxGemmTile) return make_error(StatusCode::InvalidParameter, kOp, "panel bn=%u is outside [1, %u]", panel_bn_, kMaxGemmTile);
+        if (panel_bk_ > kMaxGemmTile) return make_error(StatusCode::InvalidParameter, kOp, "panel bk=%u is outside [1, %u]", panel_bk_, kMaxGemmTile);
+    } else {
+        panel_bn_ = panel_bk_ = 0;
     }
     if (options.im2col != Im2ColKernel::Reference && options.im2col != Im2ColKernel::Optimised) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown im2col kernel");
@@ -211,9 +226,11 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
             return in_node(make_error(StatusCode::ShapeMismatch, kOp, "operator produces %s but the model declares %s", describe(expect).text,
                                       describe(shapes_[nd.output]).text), nd);
         }
-        if (nd.op == cm::OpType::Conv && backend_ == ConvBackend::Im2Col) {
+        if (nd.op == cm::OpType::Conv && (backend_ == ConvBackend::Im2Col || backend_ == ConvBackend::FusedIm2ColGemm)) {
             u64 floats = 0;
-            st = im2col_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), floats);
+            st = backend_ == ConvBackend::FusedIm2ColGemm
+                     ? fused_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), panel_bn_, panel_bk_, floats)
+                     : im2col_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), floats);
             if (!st.ok()) return in_node(st, nd);
             workspace_floats = std::max(workspace_floats, floats);
             if (gemm_ == GemmBackend::PackedBlocked) {
@@ -370,7 +387,30 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
         case cm::OpType::Conv: {
             const auto* a = attrs_of<cm::ConvAttrs>(nd);
             if (a == nullptr) return in_node(make_error(StatusCode::Unsupported, kOp, "unexpected attribute type"), nd);
-            if (backend_ == ConvBackend::Im2Col) {
+            if (backend_ == ConvBackend::FusedIm2ColGemm) {
+                FusedSelection fsel;
+                fsel.backend = gemm_;
+                fsel.tiles = tiles_;
+                fsel.panel_bn = panel_bn_;
+                fsel.panel_bk = panel_bk_;
+                if (gemm_ == GemmBackend::PackedBlocked) {
+                    u64 pf = 0;
+                    const u64 cout = in[1].shape.dims[0];
+                    if (!gemm_packed_floats(cout, in[1].count / cout, tiles_.bm, pf).ok() || nd.index >= packed_offset_.size() || packed_offset_[nd.index] > packed_.size() ||
+                        pf > packed_.size() - packed_offset_[nd.index]) {
+                        return in_node(make_error(StatusCode::InvalidParameter, kOp, "packed weights are missing for this node"), nd);
+                    }
+                    fsel.packed = packed_.data() + packed_offset_[nd.index];
+                    fsel.packed_count = pf;
+                }
+                ConvPhaseTimes phase;
+                if (profiling_ && nd.index < node_im2col_ns_.size()) fsel.times = &phase;
+                st = conv_fused(in[0], in[1], in[2], *a, y, workspace_.data(), workspace_.size(), fsel);
+                if (fsel.times != nullptr) {
+                    node_im2col_ns_[nd.index] = phase.im2col_ns;  // panel generation
+                    node_gemm_ns_[nd.index] = phase.gemm_ns;      // zeroing + panel GEMM + bias
+                }
+            } else if (backend_ == ConvBackend::Im2Col) {
                 GemmSelection sel;
                 sel.backend = gemm_;
                 sel.tiles = tiles_;

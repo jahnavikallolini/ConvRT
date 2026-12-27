@@ -101,4 +101,11 @@ void gemm_bias(const float* b, u64 m, u64 k, const float* a, u64 p, const float*
     }
 }
 
+void gemm_panel_accumulate(const float* b, u64 ldb, u64 m, const float* panel, u64 kn, u64 np, float* y, u64 ldy, std::uint32_t bm, std::uint32_t nr) {
+    for (u64 r = 0; r < m; r += bm) {
+        const int mr = static_cast<int>((m - r < bm) ? m - r : bm);
+        dispatch_group(mr, b + r * ldb, ldb, panel, np, y + r * ldy, ldy, 0, kn, np, nr);
+    }
+}
+
 }  // namespace convrt::runtime::avx2

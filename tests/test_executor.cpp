@@ -1180,6 +1180,181 @@ static void test_maxpool_kernels() {
     }
 }
 
+// Phase 11: the fused im2col + blocked GEMM convolution backend
+static Executor make_executor_f(GemmBackend gemm, u32 bn = 0, u32 bk = 0, const GemmTiles& tiles = GemmTiles{}) {
+    ExecutorOptions o;
+    o.conv = ConvBackend::FusedIm2ColGemm;
+    o.gemm = gemm;
+    o.tiles = tiles;
+    o.panel_bn = bn;
+    o.panel_bk = bk;
+    Executor e;
+    const Status s = Executor::create(model(), e, o);
+    if (!s.ok()) std::printf("test bug: cannot create fused executor: %s\n", s.what());
+    return e;
+}
+
+static void test_fused_conv() {
+    CHECK(g_have_seed[0] && g_have_seed[1] && g_have_seed[2]);
+    if (!(g_have_seed[0] && g_have_seed[1] && g_have_seed[2])) return;
+    const bool have_avx2 = avx2_supported();
+    struct Cfg { const char* name; GemmBackend fused, ref; u32 bn, bk; };
+    std::vector<Cfg> cfgs = {{"blocked", GemmBackend::Blocked, GemmBackend::Blocked, 0, 0},
+                             {"blocked odd panel 100x37", GemmBackend::Blocked, GemmBackend::Blocked, 100, 37},
+                             {"packed", GemmBackend::PackedBlocked, GemmBackend::Blocked, 0, 0}};
+    if (have_avx2) { cfgs.push_back({"avx2", GemmBackend::Avx2Blocked, GemmBackend::Avx2Blocked, 0, 0}); cfgs.push_back({"avx2 panel 64x256", GemmBackend::Avx2Blocked, GemmBackend::Avx2Blocked, 64, 256}); }
+    for (const Cfg& c : cfgs) {
+        Executor ref = make_executor_i(c.ref, Im2ColKernel::Reference, GemmTiles{});
+        Executor fused = make_executor_f(c.fused, c.bn, c.bk);
+        CHECK(ref.valid() && fused.valid() && fused.conv_backend() == ConvBackend::FusedIm2ColGemm);
+        CHECK(fused.panel_bn() == (c.bn ? c.bn : kDefaultPanelBn) && fused.panel_bk() == (c.bk ? c.bk : kDefaultPanelBk));
+        CHECK(fused.workspace_bytes() > 0 && fused.workspace_bytes() <= std::size_t{fused.panel_bn()} * fused.panel_bk() * sizeof(float));
+        CHECK(fused.workspace_bytes() < ref.workspace_bytes());
+        for (int sd = 0; sd < 3; ++sd) {
+            TensorView a, b;
+            EXPECT_OK(ref.run(view_of(g_seed[sd].input, input_shape()), a));
+            EXPECT_OK(fused.run(view_of(g_seed[sd].input, input_shape()), b));
+            u64 compared = 0;
+            CHECK(all_tensors_identical(ref, fused, &compared) && compared == 49);
+            CHECK(bits_equal(copy_of(a), copy_of(b)) && argmax(a.data, 1000) == argmax(b.data, 1000));
+            CHECK(error_of(b.data, g_seed[sd].logits).max_abs < 1e-3);
+        }
+        const float* ws = ExecutorInspector::workspace(fused).data();
+        TensorView b1, b2;
+        EXPECT_OK(fused.run(view_of(g_seed[0].input, input_shape()), b1));
+        const Vec first = copy_of(b1);
+        EXPECT_OK(fused.run(view_of(g_seed[1].input, input_shape()), b2));
+        EXPECT_OK(fused.run(view_of(g_seed[0].input, input_shape()), b1));
+        CHECK(bits_equal(first, copy_of(b1)) && ExecutorInspector::workspace(fused).data() == ws);
+        std::printf("  %-26s fused vs full-matrix im2col: all 49 tensors bit-identical, seeds 0-2; workspace %zu B\n", c.name, fused.workspace_bytes());
+    }
+#ifdef NDEBUG
+    {
+        Executor direct = make_executor(ConvBackend::Direct, GemmBackend::RowAxpy, GemmTiles{});
+        Executor fused = make_executor_f(have_avx2 ? GemmBackend::Avx2Blocked : GemmBackend::Blocked);
+        TensorView a, b;
+        EXPECT_OK(direct.run(view_of(g_seed[0].input, input_shape()), a));
+        EXPECT_OK(fused.run(view_of(g_seed[0].input, input_shape()), b));
+        CHECK(all_tensors_identical(direct, fused) && bits_equal(copy_of(a), copy_of(b)));
+    }
+#endif
+    {   // real images
+#ifdef NDEBUG
+        const int n_images = 10;
+#else
+        const int n_images = 2;
+#endif
+        Executor ref = make_executor_i(GemmBackend::Blocked, Im2ColKernel::Reference, GemmTiles{});
+        Executor fb = make_executor_f(GemmBackend::Blocked);
+        Executor fa = have_avx2 ? make_executor_f(GemmBackend::Avx2Blocked) : Executor{};
+        int agree = 0;
+        for (int i = 0; i < n_images; ++i) {
+            char idx[8];
+            std::snprintf(idx, sizeof idx, "%02d", i);
+            Case c;
+            if (!load_case(g_img_dir + "/input_" + idx + ".npy", g_img_dir + "/logits_" + idx + ".npy", c)) { CHECK(false); continue; }
+            TensorView a, b, d;
+            EXPECT_OK(ref.run(view_of(c.input, input_shape()), a));
+            EXPECT_OK(fb.run(view_of(c.input, input_shape()), b));
+            CHECK(bits_equal(copy_of(a), copy_of(b)));
+            if (have_avx2) { EXPECT_OK(fa.run(view_of(c.input, input_shape()), d)); CHECK(bits_equal(copy_of(a), copy_of(d))); }
+            agree += argmax(b.data, 1000) == argmax(c.logits.data(), 1000) && argmax(a.data, 1000) == argmax(b.data, 1000);
+        }
+        std::printf("  %d real images: fused bit-identical to the full-matrix path; top-1 agreement with PyTorch %d/%d\n", n_images, agree, n_images);
+        CHECK(agree == n_images);
+    }
+    {   // profiling and moves
+        Executor ex = make_executor_f(GemmBackend::Blocked, 100, 37);
+        TensorView a, b;
+        EXPECT_OK(ex.run(view_of(g_seed[1].input, input_shape()), a));
+        const Vec plain = copy_of(a);
+        CHECK(ex.node_im2col_nanoseconds().empty());
+        EXPECT_OK(ex.enable_profiling(true));
+        EXPECT_OK(ex.run(view_of(g_seed[1].input, input_shape()), b));
+        CHECK(bits_equal(plain, copy_of(b)));
+        int convs = 0;
+        bool consistent = true, others_zero = true;
+        for (size_t i = 0; i < model().nodes().size(); ++i) {
+            if (model().nodes()[i].op == cm::OpType::Conv) {
+                ++convs;
+                consistent = consistent && ex.node_im2col_nanoseconds()[i] > 0 && ex.node_gemm_nanoseconds()[i] > 0 &&
+                             ex.node_im2col_nanoseconds()[i] + ex.node_gemm_nanoseconds()[i] <= ex.node_nanoseconds()[i];
+            } else {
+                others_zero = others_zero && ex.node_im2col_nanoseconds()[i] == 0 && ex.node_gemm_nanoseconds()[i] == 0;
+            }
+        }
+        CHECK(convs == 20 && consistent && others_zero);
+        const float* ws = ExecutorInspector::workspace(ex).data();
+        const size_t wb = ex.workspace_bytes();
+        Executor moved = std::move(ex);
+        CHECK(moved.conv_backend() == ConvBackend::FusedIm2ColGemm && moved.panel_bn() == 100 && moved.panel_bk() == 37 && moved.workspace_bytes() == wb);
+        CHECK(ExecutorInspector::workspace(moved).data() == ws && !ex.valid() && ex.panel_bn() == 0 && ex.panel_bk() == 0);
+        TensorView c;
+        EXPECT_OK(moved.run(view_of(g_seed[1].input, input_shape()), c));
+        CHECK(bits_equal(plain, copy_of(c)));
+    }
+    {   // feeding the executor's own storage back in is refused
+        Executor ex = make_executor_f(GemmBackend::Blocked);
+        TensorView out, res;
+        EXPECT_OK(ex.run(view_of(g_seed[0].input, input_shape()), res));
+        const TensorView stem = ExecutorInspector::view(ex, 43);
+        TensorView fake;
+        CHECK(make_view(stem.data, input_shape(), fake).ok());
+        EXPECT_ERROR(ex.run(fake, out), StatusCode::Aliasing, "storage");
+    }
+    {   // rejected combinations and defaults
+        Executor target;
+        ExecutorOptions o;
+        CHECK(o.panel_bn == 0 && o.panel_bk == 0 && o.conv == ConvBackend::Direct && o.gemm == GemmBackend::RowAxpy && o.im2col == Im2ColKernel::Reference);
+        o.conv = ConvBackend::FusedIm2ColGemm;
+        o.gemm = GemmBackend::RowAxpy;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "fused");
+        o.gemm = GemmBackend::Blocked;
+        o.im2col = Im2ColKernel::Optimised;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "Im2Col");
+        o.im2col = Im2ColKernel::Reference;
+        o.panel_bn = kMaxGemmTile + 1;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "panel");
+        o.panel_bn = 0;
+        o.panel_bk = kMaxGemmTile + 1;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "panel");
+        o.panel_bk = 0;
+        o.conv = ConvBackend::Im2Col;
+        o.panel_bn = 64;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "fused");
+        o.conv = ConvBackend::Direct;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::InvalidParameter, "fused");
+        o.panel_bn = 0;
+        o.conv = static_cast<ConvBackend>(9);
+        CHECK(!Executor::create(model(), target, o).ok());
+        CHECK(!target.valid());
+    }
+    if (have_avx2) {   // simulated hardware without AVX2: create refuses, the portable fused backend is unaffected
+        ScopedAvx2Disable off;
+        ExecutorOptions o;
+        o.conv = ConvBackend::FusedIm2ColGemm;
+        o.gemm = GemmBackend::Avx2Blocked;
+        Executor target;
+        EXPECT_ERROR(Executor::create(model(), target, o), StatusCode::Unsupported, "AVX2");
+        Executor ok = make_executor_f(GemmBackend::Blocked);
+        TensorView out;
+        EXPECT_OK(ok.run(view_of(g_seed[0].input, input_shape()), out));
+        CHECK(error_of(out.data, g_seed[0].logits).max_abs < 1e-3);
+    }
+    if (have_avx2) {   // an existing AVX2 fused executor refuses to run on unsupported hardware and exposes no output
+        Executor ex = make_executor_f(GemmBackend::Avx2Blocked);
+        {
+            ScopedAvx2Disable off;
+            TensorView out;
+            EXPECT_ERROR(ex.run(view_of(g_seed[0].input, input_shape()), out), StatusCode::Unsupported, "AVX2");
+            CHECK(out.data == nullptr);
+        }
+        TensorView out;
+        EXPECT_OK(ex.run(view_of(g_seed[0].input, input_shape()), out));
+        CHECK(error_of(out.data, g_seed[0].logits).max_abs < 1e-3);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::printf("usage: test_executor <resnet18.cvrt> <reference-dir> <real-images-dir>\n");
@@ -1211,6 +1386,7 @@ int main(int argc, char** argv) {
         {"gemm backends", test_gemm_backends},
         {"im2col kernels", test_im2col_kernels},
         {"maxpool kernels", test_maxpool_kernels},
+        {"fused conv", test_fused_conv},
     };
     for (const Group& g : groups) {
         ++g_groups;

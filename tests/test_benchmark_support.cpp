@@ -155,6 +155,17 @@ static void test_config() {
     CHECK(parse({"--conv", "im2col", "--gemm", "avx2", "--maxpool", "avx2"}, c, e) && c.maxpool_kernel == "avx2");
     CHECK(!parse({"--maxpool", "turbo"}, c, e) && !parse({"--maxpool"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--gemm", "fast"}, c, e));
+    // Phase 11: fused convolution
+    CHECK(parse({"--conv", "fused", "--gemm", "blocked"}, c, e) && c.conv_backend == "fused" && !c.panel_set);
+    CHECK(parse({"--conv", "fused", "--gemm", "avx2", "--panel", "64,256"}, c, e) && c.panel_set && c.panel_bn == 64 && c.panel_bk == 256);
+    CHECK(parse({"--conv", "fused", "--gemm", "packed", "--tile", "3,128,512,16", "--panel", "128,512"}, c, e));
+    CHECK(!parse({"--conv", "fused", "--gemm", "rowaxpy"}, c, e));                            // no panel form
+    CHECK(!parse({"--conv", "fused", "--gemm", "blocked", "--panel", "64"}, c, e));           // too few fields
+    CHECK(!parse({"--conv", "fused", "--gemm", "blocked", "--panel", "0,256"}, c, e));        // zero
+    CHECK(!parse({"--conv", "fused", "--gemm", "blocked", "--panel", "a,b"}, c, e));
+    CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--panel", "64,256"}, c, e));      // panel needs --conv fused
+    CHECK(!parse({"--panel", "64,256"}, c, e));
+    CHECK(!parse({"--conv", "fused", "--gemm", "blocked", "--im2col", "optimised"}, c, e));  // fused has its own panel generator
     CHECK(!parse({"--conv", "im2col", "--tile", "3,128,512,16"}, c, e));                            // tiles need a blocked GEMM
     CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,512"}, c, e));          // too few fields
     CHECK(!parse({"--conv", "im2col", "--gemm", "blocked", "--tile", "3,128,512,16,1"}, c, e));     // too many

@@ -40,19 +40,22 @@ struct Backend {
 int main(int argc, char** argv) {
     std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
     int rounds = 30, warmup = 2;
-    bool phase8_only = false, phase9 = false, phase10 = false, node_times = false;
+    bool phase8_only = false, phase9 = false, phase10 = false, phase11 = false, sweep11 = false, narrow_sweep = false, node_times = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) model_path = argv[++i];
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
         else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--phase11") phase11 = true;  // Phase 11: AVX2 + reference/optimised im2col against the fused backend (portable and AVX2)
+        else if (a == "--phase11-sweep") { phase11 = true; sweep11 = true; }  // Phase 11 panel-size sweep of the fused AVX2 backend
+        else if (a == "--phase11-sweep2") { phase11 = true; sweep11 = true; narrow_sweep = true; }  // second, narrower sweep with more rounds
         else if (a == "--phase10") phase10 = true;  // Phase 10: AVX2 GEMM + optimised im2col with each MaxPool kernel
         else if (a == "--node-times") node_times = true;  // enable per-node profiling in every executor and record the MaxPool node time of each round
         else if (a == "--phase9") phase9 = true;  // Phase 9: AVX2 and Blocked, each with the reference and the optimised im2col
         else if (a == "--phase8") phase8_only = true;  // only rowaxpy, blocked, packed and the avx2 backends
         else {
-            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10] [--node-times] [--output report.json]\n");
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10|--phase11|--phase11-sweep] [--node-times] [--output report.json]\n");
             return 2;
         }
     }
@@ -77,6 +80,41 @@ int main(int argc, char** argv) {
         b->options.maxpool = mp;
         backends.push_back(std::move(b));
     };
+    auto add_fused = [&](const char* name, cr::GemmBackend g, cr::GemmTiles t, unsigned bn, unsigned bk) {
+        add(name, g, t);
+        backends.back()->options.conv = cr::ConvBackend::FusedIm2ColGemm;
+        backends.back()->options.panel_bn = bn;  // 0 = the fused default
+        backends.back()->options.panel_bk = bk;
+    };
+    if (phase11 && !sweep11) {  // index 0 is the baseline: the Phase 8 AVX2 backend with the Phase 6 im2col (the 1.00x row)
+        if (!cr::avx2_supported()) { std::fprintf(stderr, "--phase11 needs AVX2\n"); return 1; }
+        add("phase8 avx2 + reference im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{});
+        add("phase9 avx2 + optimised im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, cr::Im2ColKernel::Optimised);
+        add_fused("phase11 fused avx2", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, 0, 0);
+        add("phase9 blocked + optimised im2col", cr::GemmBackend::Blocked, cr::GemmTiles{}, cr::Im2ColKernel::Optimised);
+        add_fused("phase11 fused portable (blocked)", cr::GemmBackend::Blocked, cr::GemmTiles{}, 0, 0);
+    }
+    if (sweep11) {  // index 0: the best existing stack (AVX2 + optimised im2col); then the fused panel sizes with the same tile
+        if (!cr::avx2_supported()) { std::fprintf(stderr, "--phase11-sweep needs AVX2\n"); return 1; }
+        add("phase9 avx2 + optimised im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, cr::Im2ColKernel::Optimised);
+        static const unsigned sweep_wide[][2] = {{64, 256}, {64, 512}, {128, 128}, {128, 256}, {128, 512}, {256, 256}, {256, 512}, {512, 128}};
+        static const unsigned sweep_narrow[][2] = {{128, 128}, {128, 256}, {128, 512}, {256, 256}};  // the finalists of the first (wide) sweep
+        const auto& sweep = narrow_sweep ? sweep_narrow : sweep_wide;
+        const std::size_t n_sweep = narrow_sweep ? 4 : 8;
+        static char names[16][40];
+        int ni = 0;
+        for (std::size_t si = 0; si < n_sweep; ++si) {
+            const unsigned* pr = sweep[si];
+            std::snprintf(names[ni], sizeof names[ni], "fused avx2 panel bn=%u bk=%u", pr[0], pr[1]);
+            add_fused(names[ni++], cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, pr[0], pr[1]);
+        }
+        if (narrow_sweep) {  // the 6x16 register tile (the best Phase 8 tile) with the two smallest finalists
+            std::snprintf(names[ni], sizeof names[ni], "fused avx2 6x16 panel bn=128 bk=128");
+            add_fused(names[ni++], cr::GemmBackend::Avx2Blocked, cr::GemmTiles{6, 128, 512, 16}, 128, 128);
+        }
+        std::snprintf(names[ni], sizeof names[ni], "fused avx2 6x16 panel bn=128 bk=512");
+        add_fused(names[ni++], cr::GemmBackend::Avx2Blocked, cr::GemmTiles{6, 128, 512, 16}, 128, 512);
+    }
     if (phase9) {  // index 0 is the baseline of every paired ratio: the Phase 8 AVX2 backend with the Phase 6 im2col
         if (!cr::avx2_supported()) { std::fprintf(stderr, "--phase9 needs AVX2\n"); return 1; }
         add("phase8 avx2 + reference im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{});
@@ -91,7 +129,7 @@ int main(int argc, char** argv) {
         if (cr::avx2_supported()) add("phase10 ... + avx2 maxpool", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, o, cr::MaxPoolKernel::Avx2);
         else std::printf("AVX2 not supported on this machine: the avx2 backends are not measured\n");
     }
-    if (!phase9 && !phase10) {
+    if (!phase9 && !phase10 && !phase11) {
     add("phase6 reference (rowaxpy)", cr::GemmBackend::RowAxpy, cr::GemmTiles{});
     add("blocked 3,128,512,16", cr::GemmBackend::Blocked, cr::GemmTiles{});
     add("packed  3,128,512,16", cr::GemmBackend::PackedBlocked, cr::GemmTiles{});
@@ -177,7 +215,7 @@ int main(int argc, char** argv) {
     j.field("rounds", rounds);
     j.field("warmup_passes", warmup);
     j.field("output_checksum_fnv1a64", backends[0]->checksum);
-    j.field("mode", phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
+    j.field("mode", sweep11 ? "phase11_sweep" : phase11 ? "phase11" : phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
     j.field("node_times_enabled", node_times);
     j.field("second_baseline", backends[alt]->name);
     j.field("note", "each round runs every backend once in rotating order; speedup = median over rounds of reference_ms/backend_ms for the same round");
@@ -195,7 +233,9 @@ int main(int argc, char** argv) {
         j.begin_object();
         j.field("name", b->name);
         j.field("gemm_backend", std::string(cr::to_string(b->options.gemm)));
-        j.field("conv_backend", "im2col");
+        j.field("conv_backend", std::string(cr::to_string(b->options.conv)));
+        j.field("panel_bn", b->ex.panel_bn());
+        j.field("panel_bk", b->ex.panel_bk());
         j.field("im2col_kernel", std::string(cr::to_string(b->options.im2col)));
         j.field("maxpool_kernel", std::string(cr::to_string(b->options.maxpool)));
         j.field("tile_bm", b->options.tiles.bm);

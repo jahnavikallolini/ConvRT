@@ -36,6 +36,7 @@ struct Repetition {
     std::vector<double> warmup_ms, latency_ms, profiled_ms;
     Mem mem;
     cm::u64 weights_bytes = 0, storage_bytes = 0, workspace_bytes = 0, packed_bytes = 0;
+    cm::u32 panel_bn = 0, panel_bk = 0;
 };
 
 int fail(const std::string& msg) {
@@ -94,7 +95,7 @@ struct NodeCost {
     std::uint64_t gemm_read = 0, gemm_written = 0;          // Conv only
 };
 std::uint64_t count_of(const cr::Shape& s) { std::uint64_t n = 0; cr::element_count(s, n); return n; }
-NodeCost cost_of(const cm::Model& m, const cm::NodeInfo& nd) {
+NodeCost cost_of(const cm::Model& m, const cm::NodeInfo& nd, bool fused) {
     NodeCost c;
     auto sh = [&](cm::u32 id) { return cr::shape_of_tensor(m.tensors()[id]); };
     const std::uint64_t out = count_of(sh(nd.output)) * 4;
@@ -111,8 +112,10 @@ NodeCost cost_of(const cm::Model& m, const cm::NodeInfo& nd) {
             const cr::Shape ws = sh(nd.inputs[1]), ys = sh(nd.output);
             const std::uint64_t K = count_of(ws) / ws.dims[0], P = std::uint64_t{ys.dims[2]} * ys.dims[3];
             c.im2col_read = in;                 // unique input bytes (gather reads each element up to kh*kw times, mostly from cache)
-            c.im2col_written = K * P * 4;       // exact size of the matrix
-            c.gemm_read = K * P * 4 + w + b;
+            // Fused (Phase 11): the K*P matrix is never stored; its panels are written and read again inside a cache-resident workspace, so they
+            // are not memory traffic in this nominal count (this says nothing about actual cache behaviour: no hardware counters are used).
+            c.im2col_written = fused ? 0 : K * P * 4;  // exact size of the matrix
+            c.gemm_read = (fused ? 0 : K * P * 4) + w + b;
             c.gemm_written = out;
             c.read = in + w + b;
             c.written = out + c.im2col_written;
@@ -157,7 +160,8 @@ int main(int argc, char** argv) {
     std::printf("CPU: %s, %d logical processors | model: %s (%.2f MiB, sha256 %.16s...)\n", env.cpu_name.c_str(), env.logical_processors,
                 cfg.model_path.c_str(), mib(file_size), sha.c_str());
     cr::ExecutorOptions opts;
-    opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cr::ConvBackend::Direct;
+    opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cfg.conv_backend == "fused" ? cr::ConvBackend::FusedIm2ColGemm : cr::ConvBackend::Direct;
+    if (cfg.panel_set) { opts.panel_bn = cfg.panel_bn; opts.panel_bk = cfg.panel_bk; }
     opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cfg.gemm_backend == "avx2" ? cr::GemmBackend::Avx2Blocked : cr::GemmBackend::RowAxpy;
     opts.im2col = cfg.im2col_kernel == "optimised" ? cr::Im2ColKernel::Optimised : cr::Im2ColKernel::Reference;
     opts.maxpool = cfg.maxpool_kernel == "optimised" ? cr::MaxPoolKernel::Optimised : cfg.maxpool_kernel == "avx2" ? cr::MaxPoolKernel::Avx2 : cr::MaxPoolKernel::Reference;
@@ -222,6 +226,8 @@ int main(int argc, char** argv) {
         rep.storage_bytes = ex.storage_bytes();
         rep.workspace_bytes = ex.workspace_bytes();
         rep.packed_bytes = ex.packed_weight_bytes();
+        rep.panel_bn = ex.panel_bn();
+        rep.panel_bk = ex.panel_bk();
         rep.packing_ms = static_cast<double>(ex.packing_nanoseconds()) / 1e6;
         rep.mem.after_create = cb::query_process_memory();
 
@@ -235,7 +241,7 @@ int main(int argc, char** argv) {
             profile = std::make_unique<cb::ProfileAccumulator>(op_names.size());
             profile_im2col = std::make_unique<cb::ProfileAccumulator>(op_names.size());
             profile_gemm = std::make_unique<cb::ProfileAccumulator>(op_names.size());
-            for (const cm::NodeInfo& nd : loaded.model->nodes()) node_costs.push_back(cost_of(*loaded.model, nd));
+            for (const cm::NodeInfo& nd : loaded.model->nodes()) node_costs.push_back(cost_of(*loaded.model, nd, opts.conv == cr::ConvBackend::FusedIm2ColGemm));
         }
 
         if (!timed_run(ex, rep.first_ms)) return 1;
@@ -378,6 +384,13 @@ int main(int argc, char** argv) {
         j.field("gemm_backend", cfg.gemm_backend);
         j.field("im2col_kernel", cfg.im2col_kernel);
         j.field("maxpool_kernel", cfg.maxpool_kernel);
+        if (opts.conv == cr::ConvBackend::FusedIm2ColGemm) {
+            j.key("fused_panel");
+            j.begin_object();
+            j.field("bn", reps[0].panel_bn);
+            j.field("bk", reps[0].panel_bk);
+            j.end_object();
+        }
         j.field("weight_packing", opts.gemm == cr::GemmBackend::PackedBlocked);
         j.key("gemm_tiles");
         if (opts.gemm == cr::GemmBackend::RowAxpy) {
@@ -416,7 +429,8 @@ int main(int argc, char** argv) {
         j.field("kind_of_figures", "weights, intermediates, input and output are exact owned sizes; working-set and private figures are Windows process measurements");
         j.field("intermediate_storage_bytes", sbytes);
         j.field("workspace_bytes", wsbytes);
-        j.field("im2col_workspace_bytes", wsbytes);
+        j.field("im2col_workspace_bytes", wsbytes);  // the shared workspace: the full im2col matrix (im2col backend) or the largest panel (fused); see configuration
+        j.field("workspace_kind", opts.conv == cr::ConvBackend::FusedIm2ColGemm ? "fused panel (largest min(bk,K)*min(bn,P) floats over all Conv nodes)" : opts.conv == cr::ConvBackend::Im2Col ? "full im2col matrix (largest K*P floats over all Conv nodes)" : "none");
         j.field("gemm_extra_workspace_bytes", std::uint64_t{0});
         j.field("packed_weight_bytes", pbytes);
         j.field("managed_runtime_bytes_including_workspace_and_packed_weights", wbytes + sbytes + wsbytes + pbytes);
@@ -491,7 +505,7 @@ int main(int argc, char** argv) {
         j.end_object();
         j.key("conv_breakdown");
         j.begin_object();
-        j.field("note", "Measured by clock reads placed around the actual im2col and GEMM calls inside the convolution; the GEMM time includes the bias, which is added inside the GEMM slab loop. Zero for the Direct backend.");
+        j.field("note", opts.conv == cr::ConvBackend::FusedIm2ColGemm ? "Fused convolution: im2col_total_ns is the time spent generating panels and gemm_including_bias_total_ns the time in zeroing, the panel GEMM and the bias; each phase is charged the time between consecutive clock reads, so they are measured, not derived by subtraction." : "Measured by clock reads placed around the actual im2col and GEMM calls inside the convolution; the GEMM time includes the bias, which is added inside the GEMM slab loop. Zero for the Direct backend.");
         j.field("conv_total_ns", conv_total_ns);
         j.field("im2col_total_ns", im2col_total_ns);
         j.field("gemm_including_bias_total_ns", gemm_total_ns);

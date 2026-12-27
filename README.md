@@ -225,3 +225,11 @@ restructures it into contiguous row passes with fused taps and is **bit-identica
 The node gets about **6-7x** faster (isolated 2.97 -> 0.42 ms), but end to end that is only about **1.03x** (paired 1.032, 95 % CI 1.022-1.041), because eliminating MaxPool entirely could not give more than 1.028x.
 An opt-in AVX2 kernel (`--maxpool avx2`, its own `/arch:AVX2` file, CPU-checked) is 1.4x faster still on the node but adds about 0.07 % end to end and is not recommended.
 The kernels are compute-bound here, not memory-bound; there are no hardware counters, so no DRAM claims are made. Details, Amdahl analysis and limitations: [docs/PHASE10.md](docs/PHASE10.md).
+
+## Phase 11 - fused im2col + blocked GEMM
+
+`--conv fused` (`ConvBackend::FusedIm2ColGemm`) builds the im2col matrix one `BK x BN` panel at a time and consumes each panel immediately in the blocked
+GEMM (portable Blocked, PackedBlocked, or the AVX2 micro-kernel), so the 7.03 MiB full-matrix workspace becomes a 128 KiB panel (`--panel 128,256`
+by default). Results are bit-identical to the Phase 7/8 backends (same ascending-k accumulation, no FMA). It is opt-in; every other backend and default
+is unchanged. Interleaved end-to-end (300 rounds, i7-1255U): fused AVX2 is 1.32x faster than AVX2 with the reference im2col and 1.23x faster than AVX2 with the optimised im2col
+(paired median, 95% CI [1.21, 1.24]); fused portable is 1.10x faster than the portable optimised-im2col stack. See [docs/PHASE11.md](docs/PHASE11.md).

@@ -88,7 +88,7 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool";
+                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool" || a == "--panel";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -107,8 +107,8 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         if (a == "--conv") {
-            if (v != "direct" && v != "im2col") {
-                error = "invalid value '" + v + "' for --conv (expected direct or im2col)";
+            if (v != "direct" && v != "im2col" && v != "fused") {
+                error = "invalid value '" + v + "' for --conv (expected direct, im2col or fused)";
                 return false;
             }
             c.conv_backend = v;
@@ -136,6 +136,25 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
                 return false;
             }
             c.maxpool_kernel = v;
+            continue;
+        }
+        if (a == "--panel") {  // BN,BK of the fused convolution's panel
+            std::uint64_t t[2] = {0, 0};
+            std::size_t pos = 0;
+            bool good = true;
+            for (int f = 0; f < 2 && good; ++f) {
+                const std::size_t end = v.find(',', pos);
+                const std::string part = v.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+                good = parse_u64(part, UINT32_MAX, t[f]) && t[f] >= 1 && (f == 1 ? end == std::string::npos : end != std::string::npos);
+                pos = end == std::string::npos ? v.size() : end + 1;
+            }
+            if (!good) {
+                error = "invalid value '" + v + "' for --panel (expected BN,BK, both >= 1, e.g. 128,512)";
+                return false;
+            }
+            c.panel_set = true;
+            c.panel_bn = static_cast<std::uint32_t>(t[0]);
+            c.panel_bk = static_cast<std::uint32_t>(t[1]);
             continue;
         }
         if (a == "--tile") {  // BM,BN,BK,NR
@@ -173,8 +192,16 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
         } else if (a == "--iterations") c.iterations = static_cast<std::uint32_t>(n);
         else c.repetitions = static_cast<std::uint32_t>(n);
     }
-    if (c.gemm_backend != "rowaxpy" && c.conv_backend != "im2col") {
-        error = "--gemm " + c.gemm_backend + " requires --conv im2col";
+    if (c.gemm_backend != "rowaxpy" && c.conv_backend == "direct") {
+        error = "--gemm " + c.gemm_backend + " requires --conv im2col or --conv fused";
+        return false;
+    }
+    if (c.conv_backend == "fused" && c.gemm_backend == "rowaxpy") {
+        error = "--conv fused requires --gemm blocked, packed or avx2 (rowaxpy has no panel form)";
+        return false;
+    }
+    if (c.panel_set && c.conv_backend != "fused") {
+        error = "--panel requires --conv fused";
         return false;
     }
     if (c.im2col_kernel != "reference" && c.conv_backend != "im2col") {
@@ -197,7 +224,8 @@ std::string usage() {
            "  --repetitions <n>         independent repetitions, each with a fresh Model and Executor, >= 1 (default 3)\n"
            "  --profile-iterations <n>  separate profiled runs per repetition, 0 skips profiling (default 3)\n"
            "  --seed <n>                input seed (default 0)\n"
-           "  --conv <direct|im2col>    convolution backend (default direct)\n"
+           "  --conv <direct|im2col|fused>  convolution backend (default direct); fused = im2col built panel by panel inside the blocked GEMM (needs --gemm blocked, packed or avx2)\n"
+           "  --panel <BN,BK>           panel size of --conv fused (default 128,256)\n"
            "  --gemm <rowaxpy|blocked|packed|avx2>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col; avx2 needs AVX2 hardware and nr 8 or 16)\n"
            "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
            "  --im2col <reference|optimised>  routine that builds the im2col matrix (default reference; needs --conv im2col)\n"

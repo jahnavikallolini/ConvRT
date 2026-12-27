@@ -31,12 +31,14 @@ struct Config {
     std::uint32_t repetitions = 3;         // independent repetitions: fresh Model + Executor each (>= 1)
     std::uint32_t profile_iterations = 3;  // profiled runs per repetition, kept separate from the latency runs (0 = skip)
     std::uint64_t seed = 0;                // deterministic input seed
-    std::string conv_backend = "direct";   // "direct" or "im2col"
+    std::string conv_backend = "direct";   // "direct", "im2col" or "fused" (Phase 11: fused im2col + blocked GEMM; needs --gemm blocked, packed or avx2)
     std::string gemm_backend = "rowaxpy";  // "rowaxpy" (Phase 6), "blocked" or "packed" (Phase 7; both need --conv im2col)
     std::string maxpool_kernel = "reference"; // "reference" (original), "optimised" (Phase 10, portable) or "avx2" (Phase 10, needs AVX2); any --conv
     std::string im2col_kernel = "reference";  // "reference" (Phase 6) or "optimised" (Phase 9); needs --conv im2col
     bool tile_set = false;                 // --tile given; otherwise the library's default tiles are used
     std::uint32_t tile_bm = 0, tile_bn = 0, tile_bk = 0, tile_nr = 0;
+    bool panel_set = false;                // --panel given (fused only); otherwise the library defaults are used
+    std::uint32_t panel_bn = 0, panel_bk = 0;
     std::string output_path;               // JSON report; empty = none
     bool help = false;
 };

@@ -70,6 +70,7 @@ add_library(convrt_runtime STATIC
     src/runtime/executor.cpp
     src/runtime/operators/conv.cpp
     src/runtime/operators/conv_im2col.cpp
+    src/runtime/operators/conv_fused.cpp
     src/runtime/operators/gemm_blocked.cpp
     src/runtime/operators/gemm_avx2_dispatch.cpp
     src/runtime/operators/gemm_avx2.cpp
@@ -173,3 +174,9 @@ add_executable(test_maxpool_opt tests/test_maxpool_opt.cpp)
 target_link_libraries(test_maxpool_opt PRIVATE convrt_runtime)
 target_compile_options(test_maxpool_opt PRIVATE /W4)
 add_test(NAME maxpool_opt COMMAND test_maxpool_opt)
+
+# Phase 11: fused im2col + blocked GEMM convolution tests (conv_im2col / blocked / direct are the oracles)
+add_executable(test_conv_fused tests/test_conv_fused.cpp)
+target_link_libraries(test_conv_fused PRIVATE convrt_runtime)
+target_compile_options(test_conv_fused PRIVATE /W4)
+add_test(NAME conv_fused COMMAND test_conv_fused)

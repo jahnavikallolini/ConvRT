@@ -13,7 +13,8 @@
 
 namespace convrt::runtime {
 
-enum class ConvBackend { Direct, Im2Col };
+// Phase 11: FusedIm2ColGemm builds the im2col matrix one panel at a time inside the blocked GEMM (conv_fused.h); it never stores the full matrix.
+enum class ConvBackend { Direct, Im2Col, FusedIm2ColGemm };
 // Phase 9: which routine fills the im2col matrix. Reference is the Phase 6 im2col() below (default, unchanged); Optimised is
 // im2col_optimised(): the same matrix, bit for bit, built row by row with memcpy/memset and no per-element bounds branch.
 enum class Im2ColKernel { Reference, Optimised };
