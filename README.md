@@ -77,15 +77,22 @@ The first value is the default, which is always the reference path. Everything e
 
 ## Build and run
 
-Needs Windows, Visual Studio with MSVC, CMake 3.21 or newer and Ninja, plus Python for the conversion. Run everything from the repository root in an "x64 Native Tools" or Developer prompt.
+Needs Windows, Visual Studio with MSVC, CMake 3.21 or newer and Ninja, plus Python to generate the model. Run everything from the repository root in an "x64 Native Tools" or Developer prompt.
 
-**1. Create the model file** (the ONNX model is tracked, the `.cvrt` file is generated):
+**1. Install the Python packages** (tested with Python 3.12.16 and exactly these versions, CPU builds):
 
-    python python/convert_to_cvrt.py
+    pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cpu
+    pip install onnx==1.24.0 onnxscript==0.7.2 onnxruntime==1.32.0 numpy==2.5.5 Pillow==13.0.0
 
-This step needs only the `onnx` package. Exporting the model again or checking against PyTorch also needs `torch`, `torchvision`, `onnxruntime` and `Pillow`; tested versions and all steps are in [docs/PYTHON_PIPELINE.md](docs/PYTHON_PIPELINE.md). Set `PYTHONUTF8=1`.
+**2. Generate the model.** The model files are not part of the repository. Set `PYTHONUTF8=1` first.
 
-**2. Build and test:**
+    python python/export_resnet18.py                    # torchvision downloads the weights (45 MB); writes resnet18.onnx
+    python python/convert_to_cvrt.py                    # writes resnet18.cvrt
+    python python/validate_intermediates.py --force     # optional: compares every stage with PyTorch
+
+With these versions the files are byte-identical to the ones used for all results here. Other versions may write a different ONNX file, and then the tests that check its SHA-256 fail. Checksums and all other steps: [docs/PYTHON_PIPELINE.md](docs/PYTHON_PIPELINE.md).
+
+**3. Build and test:**
 
     cmake --preset release
     cmake --build --preset release
@@ -93,7 +100,7 @@ This step needs only the `onnx` package. Exporting the model again or checking a
 
 The 29 tests take about ten minutes. Use `debug` instead of `release` for the Debug build, whose tests take considerably longer.
 
-**3. Run:**
+**4. Run:**
 
     build\release\convrt_benchmark.exe
     build\release\convrt_benchmark.exe --conv fused --gemm avx2fma --tile 6,128,512,16 --maxpool avx2 --memory planned --affinity pcores
@@ -145,7 +152,7 @@ The full list, checked against the code, and ideas for later are in [docs/PROJEC
 | `src/model/`, `src/runtime/`, `src/platform/` | loader; executor, planner, kernels and thread pool; CPU detection |
 | `python/` | export, reference data, conversion, validation |
 | `tests/`, `benchmarks/` | tests; benchmark programs, scripts and raw results |
-| `artifacts/` | ONNX model, PyTorch reference tensors, comparison reports |
+| `artifacts/` | PyTorch reference tensors, comparison reports, and the generated model files (not tracked) |
 | [CVRT_FORMAT](docs/CVRT_FORMAT.md), [OPERATORS](docs/OPERATORS.md), [EXECUTOR](docs/EXECUTOR.md) | specifications |
 | `docs/PHASE*.md` | what was tried, measured and concluded in each phase |
 
@@ -155,8 +162,8 @@ This repository currently has no explicit licence. Permission to reuse, modify o
 
 Third-party material is not covered by that statement and keeps its own terms:
 
-* **Pretrained weights.** The ONNX files in `artifacts/model/` contain the ResNet-18 weights `ResNet18_Weights.IMAGENET1K_V1` from [torchvision](https://github.com/pytorch/vision), trained on ImageNet-1K. torchvision names no specific licence for them. Its
+* **Pretrained weights.** The generated model files contain the ResNet-18 weights `ResNet18_Weights.IMAGENET1K_V1` from [torchvision](https://github.com/pytorch/vision), trained on ImageNet-1K. torchvision names no specific licence for them. Its
   [documentation](https://github.com/pytorch/vision#pre-trained-model-license) says that pretrained models "may have their own licenses or terms and conditions derived from the dataset used for training" and that users must determine
-  whether they have permission for their use case.
+  whether they have permission for their use case. The current version of this repository does not include the weights; each user downloads them through torchvision. Earlier commits in the Git history still contain two ONNX files with them.
 * **Test photos.** They come from Wikimedia Commons and keep their original licences. Authors, licences and sources are listed in [images/README.md](images/README.md). The photos themselves are downloaded on demand; the input tensors made from
   them are in `artifacts/real_images/`.

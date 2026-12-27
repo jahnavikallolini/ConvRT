@@ -27,5 +27,6 @@ images/*
 !images/README.md
 !images/SOURCES.csv
 
-# Generated ConvRT model binaries
+# Generated models (they contain the pretrained torchvision weights; see README.md)
 artifacts/model/*.cvrt
+artifacts/model/*.onnx

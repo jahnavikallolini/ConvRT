@@ -2,8 +2,22 @@
 
 How the model and the reference data are produced and checked before any C++ runs. This text was part of the README up to Phase 14.
 
-Versions used: Python 3.12.16, torch 2.12.0+cpu, torchvision 0.27.0+cpu, onnx 1.24.0, onnxruntime 1.32.0, numpy 2.5.5, Pillow 13.0.0. Other versions were not tested; the stored
-references and the ONNX file are tracked, so a different version only matters when they are regenerated.
+Tested with Python 3.12.16 and these CPU builds (torch 2.12.0+cpu, torchvision 0.27.0+cpu):
+
+    pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cpu
+    pip install onnx==1.24.0 onnxscript==0.7.2 onnxruntime==1.32.0 numpy==2.5.5 Pillow==13.0.0
+
+`onnxscript` is needed by the ONNX exporter of torch, not imported by the scripts themselves. Other versions were not tested.
+
+The model files are **not tracked**, because they contain the pretrained weights: every user generates them. The reference tensors are tracked. With the versions above the files are reproduced byte for byte:
+
+| File in `artifacts/model/` | Written by | Bytes | SHA-256 |
+|---|---|---|---|
+| `resnet18.onnx` | `export_resnet18.py` | 46,826,588 | `e4648df5dde591029959d162925481b9986853a6eaf212ba234f949278dc5339` |
+| `resnet18.cvrt` | `convert_to_cvrt.py` | 46,751,872 | `66c3c2dfa8e1ba70fde8372a71488a0b43effe963caf54486b32f04bf300c848` |
+| `resnet18_validation.onnx` | `validate_intermediates.py --force` (optional) | 46,826,832 | `775e28a8958072c610b5a3b6db75d9bfdc59ce7bff929caee2c2719985574d1e` |
+
+The Python tests check the SHA-256 of `resnet18.onnx`, and the C++ loader test checks parts of it. A different torch or onnx version may write a different, equally valid file, and those checks then fail.
 
 ## Phase 1: model export and references (Python)
 
@@ -75,10 +89,10 @@ errors; `--replace` overrides), deletes nothing, and refuses a download whose ha
 differs. `validate_images.py` also refuses to run if any image disagrees with its pin.
 (`fetch_images.py --pin` is for maintainers adding new images.)
 
-**Fresh clone:** `conda activate convrt`, then `python python/fetch_images.py` and
-`python python/validate_images.py --check`. The model, synthetic references and real-image
-tensors are tracked, so `export_resnet18.py`/`generate_references.py` need not be rerun
-(they would refuse to overwrite without `--force`).
+**Fresh clone:** `conda activate convrt`, then `python python/export_resnet18.py`,
+`python python/fetch_images.py` and `python python/validate_images.py --check`. The synthetic
+references and real-image tensors are tracked, so `generate_references.py` need not be rerun
+(it would refuse to overwrite without `--force`).
 
 Preprocessing (torchvision standard): RGB -> Resize 256 on the **shorter side**
 (bilinear, antialias, aspect ratio kept; not a 256x256 squash) -> CenterCrop 224 -> /255
