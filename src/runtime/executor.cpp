@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <new>
 #include <variant>
 
@@ -22,6 +23,14 @@ Status checked_float_bytes(std::uint64_t count, std::uint64_t& bytes) noexcept {
     return {};
 }
 }  // namespace detail
+
+const char* to_string(MemoryStrategy strategy) noexcept {
+    switch (strategy) {
+        case MemoryStrategy::Separate: return "separate";
+        case MemoryStrategy::Planned: return "planned";
+    }
+    return "unknown";
+}
 
 namespace {
 
@@ -93,6 +102,33 @@ Status infer_shape(const cm::NodeInfo& nd, const std::vector<Shape>& shapes, Sha
     return make_error(StatusCode::Unsupported, kOp, "unsupported operator or attribute type");
 }
 
+// The planner's view of a model whose nodes and shapes build() has already validated.
+Status describe_graph(const cm::Model& m, const std::vector<Shape>& shapes, PlanGraph& g) {
+    g.tensors.resize(shapes.size());
+    for (std::size_t id = 0; id < shapes.size(); ++id) {
+        u64 count = 0;
+        element_count(shapes[id], count);
+        const Status st = detail::checked_float_bytes(count, g.tensors[id].bytes);
+        if (!st.ok()) return st;
+        switch (m.tensors()[id].kind) {
+            case cm::TensorKind::GraphInput: g.tensors[id].kind = PlanKind::External; break;
+            case cm::TensorKind::Constant: g.tensors[id].kind = PlanKind::Constant; break;
+            case cm::TensorKind::GraphOutput: g.tensors[id].kind = PlanKind::Output; break;
+            case cm::TensorKind::Intermediate: g.tensors[id].kind = PlanKind::Intermediate; break;
+        }
+    }
+    g.nodes.reserve(m.nodes().size());
+    for (const cm::NodeInfo& nd : m.nodes()) {
+        PlanNode p;
+        p.inputs = nd.inputs;
+        p.num_inputs = nd.num_inputs;
+        p.output = nd.output;
+        p.alias = nd.op == cm::OpType::Reshape;
+        g.nodes.push_back(p);
+    }
+    return {};
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------ construction
@@ -150,6 +186,10 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::Unsupported, kOp, "the AVX2 MaxPool kernel needs a CPU and OS with AVX2 and YMM state support");
     }
     maxpool_kernel_ = options.maxpool;
+    if (options.memory != MemoryStrategy::Separate && options.memory != MemoryStrategy::Planned) {
+        return make_error(StatusCode::InvalidParameter, kOp, "unknown memory strategy");
+    }
+    memory_ = options.memory;
     gemm_ = options.gemm;
     tiles_ = options.tiles;
     if (gemm_ != GemmBackend::RowAxpy) {
@@ -256,12 +296,23 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
             if (!st.ok()) return in_node(st, nd);
             if (bytes > UINT64_MAX - total_bytes) return in_node(make_error(StatusCode::InvalidShape, kOp, "total storage size overflows"), nd);
             total_bytes += bytes;
-            storage_[nd.output].assign(static_cast<std::size_t>(count), 0.0f);  // may throw bad_alloc: handled in create()
+            if (memory_ == MemoryStrategy::Separate) storage_[nd.output].assign(static_cast<std::size_t>(count), 0.0f);  // may throw bad_alloc: handled in create()
         }
         defined[nd.output] = 1;
     }
     for (std::size_t id = 0; id < n; ++id) {
         if (!defined[id]) return make_error(StatusCode::InvalidParameter, kOp, "tensor %zu is never produced", id);
+    }
+    if (memory_ == MemoryStrategy::Planned) {
+        PlanGraph graph;
+        Status ps = describe_graph(m, shapes_, graph);
+        if (ps.ok()) ps = plan_memory(graph, plan_);
+        if (ps.ok()) ps = verify_plan(graph, plan_);  // an independent check: a planner defect must surface here, not as wrong results
+        if (!ps.ok()) return ps;
+        arena_ = cm::AlignedBuffer::allocate(static_cast<std::size_t>(plan_.arena_bytes));
+        if (arena_.empty()) return make_error(StatusCode::OutOfMemory, kOp, "cannot allocate the %llu-byte tensor arena", static_cast<unsigned long long>(plan_.arena_bytes));
+        std::memset(arena_.data(), 0, arena_.size());  // like the separate buffers: pages are touched here, not in the first run()
+        total_bytes = plan_.arena_bytes;
     }
     if (workspace_floats > 0) {
         std::uint64_t bytes = 0;
@@ -315,6 +366,9 @@ Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     if (!workspace_.empty() && ranges_overlap(input.data, input.count, workspace_.data(), workspace_.size())) {
         return make_error(StatusCode::Aliasing, kOp, "input overlaps the executor's workspace");
     }
+    if (!arena_.empty() && ranges_overlap(input.data, input.count, reinterpret_cast<const float*>(arena_.data()), arena_.size() / sizeof(float))) {
+        return make_error(StatusCode::Aliasing, kOp, "input overlaps executor-owned storage (e.g. a previous output)");
+    }
     for (const auto& buf : storage_) {  // feeding a view of a previous result back in would let the run overwrite its own input
         if (!buf.empty() && ranges_overlap(input.data, input.count, buf.data(), buf.size())) {
             return make_error(StatusCode::Aliasing, kOp, "input overlaps executor-owned storage (e.g. a previous output)");
@@ -338,6 +392,7 @@ Status Executor::run(const TensorView& input, TensorView& output) noexcept {
         } else {
             st = execute_node(nd);
         }
+        if (memory_ == MemoryStrategy::Planned && st.ok()) drop_finished_views(nd, position);
         ++position;
         if (!st.ok()) {
             for (std::size_t id = 0; id < views_.size(); ++id) {
@@ -366,6 +421,17 @@ Status Executor::enable_profiling(bool on) noexcept {
     return {};
 }
 
+// Planned storage only: a tensor's memory may be reused after its last reader, so its view is cleared at that point. A read after release would
+// then fail with NullPointer in execute_node() instead of silently using another tensor's data.
+void Executor::drop_finished_views(const cm::NodeInfo& nd, std::size_t position) noexcept {
+    const auto drop = [&](cm::u32 id) {
+        const TensorAllocation& t = plan_.tensors[id];
+        if (t.planned && t.last_use == position) views_[id] = TensorView{};
+    };
+    for (cm::u32 i = 0; i < nd.num_inputs; ++i) drop(nd.inputs[i]);
+    drop(nd.output);  // a result nobody reads
+}
+
 Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
     TensorView in[3];
     for (cm::u32 i = 0; i < nd.num_inputs; ++i) {
@@ -386,11 +452,20 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
         return {};
     }
 
-    std::vector<float>& buf = storage_[nd.output];
+    float* data = nullptr;
+    u64 capacity = 0;
+    if (memory_ == MemoryStrategy::Planned) {
+        const TensorAllocation& t = plan_.tensors[nd.output];
+        data = reinterpret_cast<float*>(arena_.data() + t.offset);
+        capacity = t.bytes / sizeof(float);
+    } else {
+        data = storage_[nd.output].data();
+        capacity = storage_[nd.output].size();
+    }
     u64 count = 0;
     element_count(shapes_[nd.output], count);
-    if (buf.size() != count) return in_node(make_error(StatusCode::InvalidShape, kOp, "storage holds %zu elements but the shape needs %llu", buf.size(), static_cast<unsigned long long>(count)), nd);
-    const MutableTensorView y{buf.data(), shapes_[nd.output], count};
+    if (capacity != count) return in_node(make_error(StatusCode::InvalidShape, kOp, "storage holds %llu elements but the shape needs %llu", static_cast<unsigned long long>(capacity), static_cast<unsigned long long>(count)), nd);
+    const MutableTensorView y{data, shapes_[nd.output], count};
     Status st;
     switch (nd.op) {
         case cm::OpType::Conv: {
@@ -469,7 +544,7 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
         default: return in_node(make_error(StatusCode::Unsupported, kOp, "unsupported operator"), nd);
     }
     if (!st.ok()) return in_node(st, nd);
-    views_[nd.output] = TensorView{buf.data(), shapes_[nd.output], count};
+    views_[nd.output] = TensorView{data, shapes_[nd.output], count};
     return {};
 }
 

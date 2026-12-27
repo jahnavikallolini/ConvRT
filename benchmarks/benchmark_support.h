@@ -34,6 +34,8 @@ struct Config {
     std::string conv_backend = "direct";   // "direct", "im2col" or "fused" (Phase 11: fused im2col + blocked GEMM; needs --gemm blocked, packed or avx2)
     std::string gemm_backend = "rowaxpy";  // "rowaxpy" (Phase 6), "blocked" or "packed" (Phase 7; both need --conv im2col)
     std::string maxpool_kernel = "reference"; // "reference" (original), "optimised" (Phase 10, portable) or "avx2" (Phase 10, needs AVX2); any --conv
+    std::string memory = "separate";         // "separate" (one buffer per tensor) or "planned" (Phase 13: one arena with reuse); any backend
+    bool print_memory_plan = false;        // print the arena plan (needs --memory planned); measurement is unaffected
     std::string im2col_kernel = "reference";  // "reference" (Phase 6) or "optimised" (Phase 9); needs --conv im2col
     bool tile_set = false;                 // --tile given; otherwise the library's default tiles are used
     std::uint32_t tile_bm = 0, tile_bn = 0, tile_bk = 0, tile_nr = 0;

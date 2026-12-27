@@ -240,3 +240,10 @@ Three selectable variants of the AVX2 GEMM, for `--conv im2col` and `--conv fuse
 End to end on the fused backend, over independent processes: **FMA with the 6x16 tile is 1.59x faster** than the Phase 11 AVX2 stack on both P-cores and E-cores. Packing costs 43 MiB and adds nothing measurable on top of FMA.
 `avx2packed` is bit-identical to the other backends; FMA is not (max difference 2.3e-5 in any tensor, 8.1e-6 in the logits, top-1 agreement 13/13).
 Fastest configuration: `--conv fused --gemm avx2fma --tile 6,128,512,16`. See [docs/PHASE12.md](docs/PHASE12.md).
+
+## Phase 13 - memory planning and buffer reuse
+
+`ExecutorOptions::memory = MemoryStrategy::Planned` (`--memory planned`, any backend, off by default) places all intermediate tensors in one arena, and tensors that are never needed at the same time share memory.
+Intermediate storage drops from **22,986,656 to 6,422,528 bytes (-72.1 %)**. All 49 node outputs stay bit-identical for each of the 14 convolution/GEMM combinations, on 3 seeds and 10 real images. Inference time does not change measurably;
+`Executor::create()` is about 4 ms faster. The peak working set of the process is unchanged, because it is reached while loading the model.
+The planner is a deterministic greedy heuristic; `--print-memory-plan` shows its offsets and lifetimes. See [docs/PHASE13.md](docs/PHASE13.md).

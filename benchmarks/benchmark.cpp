@@ -37,6 +37,8 @@ struct Repetition {
     Mem mem;
     cm::u64 weights_bytes = 0, storage_bytes = 0, workspace_bytes = 0, packed_bytes = 0;
     cm::u32 panel_bn = 0, panel_bk = 0;
+    cr::MemoryPlan plan;           // empty unless --memory planned
+    cm::u64 all_tensor_bytes = 0;  // every tensor of the graph: input, weights and all node outputs (Reshape views included)
 };
 
 int fail(const std::string& msg) {
@@ -166,6 +168,7 @@ int main(int argc, char** argv) {
                 cfg.gemm_backend == "avx2fma" ? cr::GemmBackend::Avx2Fma : cfg.gemm_backend == "avx2packed" ? cr::GemmBackend::Avx2Packed : cfg.gemm_backend == "avx2packedfma" ? cr::GemmBackend::Avx2PackedFma : cr::GemmBackend::RowAxpy;
     opts.im2col = cfg.im2col_kernel == "optimised" ? cr::Im2ColKernel::Optimised : cr::Im2ColKernel::Reference;
     opts.maxpool = cfg.maxpool_kernel == "optimised" ? cr::MaxPoolKernel::Optimised : cfg.maxpool_kernel == "avx2" ? cr::MaxPoolKernel::Avx2 : cr::MaxPoolKernel::Reference;
+    opts.memory = cfg.memory == "planned" ? cr::MemoryStrategy::Planned : cr::MemoryStrategy::Separate;
     if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
     std::printf("conv backend: %s | im2col kernel: %s | maxpool kernel: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.im2col_kernel.c_str(), cfg.maxpool_kernel.c_str(), cfg.gemm_backend.c_str());
     if (opts.gemm != cr::GemmBackend::RowAxpy) std::printf(" (tiles bm=%u bn=%u bk=%u nr=%u)", opts.tiles.bm, opts.tiles.bn, opts.tiles.bk, opts.tiles.nr);
@@ -226,6 +229,8 @@ int main(int argc, char** argv) {
         rep.create_ms = ms_between(t2, t3);
         rep.storage_bytes = ex.storage_bytes();
         rep.workspace_bytes = ex.workspace_bytes();
+        rep.plan = ex.memory_plan();
+        for (const cm::TensorInfo& t : loaded.model->tensors()) rep.all_tensor_bytes += cm::u64{t.num_elements} * sizeof(float);
         rep.packed_bytes = ex.packed_weight_bytes();
         rep.panel_bn = ex.panel_bn();
         rep.panel_bk = ex.panel_bk();
@@ -329,6 +334,11 @@ int main(int argc, char** argv) {
     const std::uint64_t wbytes = reps[0].weights_bytes, sbytes = reps[0].storage_bytes, wsbytes = reps[0].workspace_bytes, pbytes = reps[0].packed_bytes;
     std::printf("memory (owned, exact): weights %.2f MiB + intermediates %.2f MiB + im2col workspace %.2f MiB + packed weights %.2f MiB = %.2f MiB; input %llu B, output %llu B\n", mib(wbytes), mib(sbytes), mib(wsbytes), mib(pbytes), mib(wbytes + sbytes + wsbytes + pbytes),
                 static_cast<unsigned long long>(input_bytes), static_cast<unsigned long long>(output_bytes));
+    const cr::MemoryPlan& plan = reps[0].plan;
+    if (!plan.empty())
+        std::printf("memory plan: arena %.2f MiB instead of %.2f MiB (%.1f%% less), %u allocations, %u of them on reused memory, %u alias(es)\n", mib(plan.arena_bytes), mib(plan.unshared_bytes),
+                    100.0 * (1.0 - static_cast<double>(plan.arena_bytes) / static_cast<double>(plan.unshared_bytes)), plan.allocations, plan.reused_allocations, plan.aliases);
+    if (cfg.print_memory_plan) std::printf("%s", cr::format_plan(plan).c_str());
     const double clk_ns = clock_call_ns();
     double im2col_total_ns = 0, gemm_total_ns = 0, conv_total_ns = 0;
     if (have_profile) {
@@ -385,6 +395,7 @@ int main(int argc, char** argv) {
         j.field("gemm_backend", cfg.gemm_backend);
         j.field("im2col_kernel", cfg.im2col_kernel);
         j.field("maxpool_kernel", cfg.maxpool_kernel);
+        j.field("memory_strategy", cfg.memory);
         if (opts.conv == cr::ConvBackend::FusedIm2ColGemm) {
             j.key("fused_panel");
             j.begin_object();
@@ -430,6 +441,37 @@ int main(int argc, char** argv) {
         j.begin_object();
         j.field("kind_of_figures", "weights, intermediates, input and output are exact owned sizes; working-set and private figures are Windows process measurements");
         j.field("intermediate_storage_bytes", sbytes);
+        j.field("all_tensor_bytes", reps[0].all_tensor_bytes);
+        j.field("executor_owned_bytes", sbytes + wsbytes + pbytes);  // intermediates + workspace + packed weights
+        if (!plan.empty()) {
+            j.key("memory_plan");
+            j.begin_object();
+            j.field("intermediate_bytes_before_reuse", plan.unshared_bytes);
+            j.field("arena_bytes", plan.arena_bytes);
+            j.field("peak_live_bytes", plan.peak_live_bytes);
+            j.field("allocations", plan.allocations);
+            j.field("reused_allocations", plan.reused_allocations);
+            j.field("aliases", plan.aliases);
+            j.key("tensors");
+            j.begin_array();
+            for (const cr::TensorAllocation& t : plan.tensors) {
+                if (!t.planned) continue;
+                j.begin_object();
+                j.field("tensor", t.tensor);
+                j.field("storage", t.storage);
+                j.field("offset", t.offset);
+                j.field("bytes", t.bytes);
+                j.field("reserved", t.reserved);
+                j.field("first_use", t.first_use);
+                j.field("last_use", t.last_use);
+                j.field("release", t.release);
+                j.field("alias", t.alias);
+                j.field("shared", t.shared);
+                j.end_object();
+            }
+            j.end_array();
+            j.end_object();
+        }
         j.field("workspace_bytes", wsbytes);
         j.field("im2col_workspace_bytes", wsbytes);  // the shared workspace: the full im2col matrix (im2col backend) or the largest panel (fused); see configuration
         j.field("workspace_kind", opts.conv == cr::ConvBackend::FusedIm2ColGemm ? "fused panel (largest min(bk,K)*min(bn,P) floats over all Conv nodes)" : opts.conv == cr::ConvBackend::Im2Col ? "full im2col matrix (largest K*P floats over all Conv nodes)" : "none");

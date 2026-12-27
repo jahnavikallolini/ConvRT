@@ -87,8 +87,12 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             c.help = true;
             continue;
         }
+        if (a == "--print-memory-plan") {
+            c.print_memory_plan = true;
+            continue;
+        }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool" || a == "--panel";
+                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool" || a == "--panel" || a == "--memory";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -136,6 +140,14 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
                 return false;
             }
             c.maxpool_kernel = v;
+            continue;
+        }
+        if (a == "--memory") {
+            if (v != "separate" && v != "planned") {
+                error = "invalid value '" + v + "' for --memory (expected separate or planned)";
+                return false;
+            }
+            c.memory = v;
             continue;
         }
         if (a == "--panel") {  // BN,BK of the fused convolution's panel
@@ -212,6 +224,10 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
         error = "--tile requires --gemm blocked, packed or avx2";
         return false;
     }
+    if (c.print_memory_plan && c.memory != "planned") {
+        error = "--print-memory-plan needs --memory planned";
+        return false;
+    }
     out = c;
     return true;
 }
@@ -231,6 +247,8 @@ std::string usage() {
            "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
            "  --im2col <reference|optimised>  routine that builds the im2col matrix (default reference; needs --conv im2col)\n"
            "  --maxpool <reference|optimised|avx2>  MaxPool kernel (default reference = the original; avx2 needs AVX2 hardware; any --conv)\n"
+           "  --memory <separate|planned>  intermediate tensors: one buffer each (default) or one arena with reuse (any --conv)\n"
+           "  --print-memory-plan       print offsets and lifetimes of the arena (needs --memory planned)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";
 }

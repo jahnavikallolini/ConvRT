@@ -5,7 +5,8 @@
 // Ownership and lifetime
 //   * The Model is NOT owned. It must outlive the Executor and stay at the same address (do not move it): the
 //     executor reads its nodes on every run and its constants are views into the Model's weight block.
-//   * The Executor owns one buffer per intermediate tensor, allocated once in create(); run() allocates nothing.
+//   * The Executor owns all intermediate storage, allocated once in create(); run() allocates nothing. MemoryStrategy::Separate (default)
+//     gives every intermediate tensor its own buffer; MemoryStrategy::Planned places them in one arena and reuses memory (Phase 13).
 //   * The input is read from the caller's memory (never copied, never written). It must not overlap executor-owned
 //     storage (e.g. a view of a previous output): that is rejected.
 //   * The output view returned by run() points into executor-owned storage. It is valid until the next run() on the
@@ -16,13 +17,22 @@
 #include <utility>
 #include <vector>
 
+#include "model/aligned_buffer.h"
 #include "model/model.h"
+#include "runtime/memory_planner.h"
 #include "runtime/operators/conv_fused.h"
 #include "runtime/operators/conv_im2col.h"
 #include "runtime/operators/maxpool_kernels.h"
 #include "runtime/tensor.h"
 
 namespace convrt::runtime {
+
+// Phase 13: where the intermediate tensors live. The numerical results are identical.
+enum class MemoryStrategy {
+    Separate,  // one buffer per tensor (the Phase 4 behaviour)
+    Planned,   // one 64-byte-aligned arena; tensors whose lifetimes do not overlap share memory (memory_planner.h)
+};
+const char* to_string(MemoryStrategy strategy) noexcept;
 
 // Construction options. The default reproduces the Phase 4 behaviour exactly.
 struct ExecutorOptions {
@@ -43,6 +53,8 @@ struct ExecutorOptions {
     // other convolution backend are rejected. The executor's workspace is then the largest panel, not the largest full im2col matrix.
     u32 panel_bn = 0;
     u32 panel_bk = 0;
+    // Phase 13. Independent of every other option.
+    MemoryStrategy memory = MemoryStrategy::Separate;
 };
 
 struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
@@ -61,6 +73,9 @@ public:
             input_id_ = other.input_id_;
             output_id_ = other.output_id_;
             storage_bytes_ = other.storage_bytes_;
+            memory_ = other.memory_;
+            plan_ = std::move(other.plan_);
+            arena_ = std::move(other.arena_);
             backend_ = other.backend_;
             gemm_ = other.gemm_;
             tiles_ = other.tiles_;
@@ -83,6 +98,8 @@ public:
             other.model_ = nullptr;
             other.input_shape_ = other.output_shape_ = Shape{};
             other.storage_bytes_ = 0;
+            other.memory_ = MemoryStrategy::Separate;
+            other.plan_ = MemoryPlan{};
             other.backend_ = ConvBackend::Direct;
             other.gemm_ = GemmBackend::RowAxpy;
             other.tiles_ = GemmTiles{};
@@ -117,8 +134,11 @@ public:
     const Shape& input_shape() const noexcept { return input_shape_; }
     const Shape& output_shape() const noexcept { return output_shape_; }
     std::size_t node_count() const noexcept { return model_ != nullptr ? model_->nodes().size() : 0; }
-    // Bytes of intermediate storage owned by this executor.
+    // Bytes of intermediate storage owned by this executor: the sum of the buffers (Separate) or the size of the arena (Planned).
     std::uint64_t storage_bytes() const noexcept { return storage_bytes_; }
+    MemoryStrategy memory_strategy() const noexcept { return memory_; }
+    // The plan behind the arena, for diagnostics (see format_plan()); empty with MemoryStrategy::Separate.
+    const MemoryPlan& memory_plan() const noexcept { return plan_; }
     ConvBackend conv_backend() const noexcept { return backend_; }
     GemmBackend gemm_backend() const noexcept { return gemm_; }
     const GemmTiles& gemm_tiles() const noexcept { return tiles_; }
@@ -159,11 +179,15 @@ private:
 
     Status build(const model::Model& model, const ExecutorOptions& options);
     Status execute_node(const model::NodeInfo& node) noexcept;
+    void drop_finished_views(const model::NodeInfo& node, std::size_t position) noexcept;
 
     const model::Model* model_ = nullptr;
     Shape input_shape_, output_shape_;
     model::u32 input_id_ = 0, output_id_ = 0;
     std::uint64_t storage_bytes_ = 0;
+    MemoryStrategy memory_ = MemoryStrategy::Separate;
+    MemoryPlan plan_;                           // Planned only: offset and lifetime per tensor id
+    model::AlignedBuffer arena_;                // Planned only: all intermediate tensors
     ConvBackend backend_ = ConvBackend::Direct;
     std::vector<float> workspace_;              // shared im2col scratch (Im2Col backend only)
     GemmBackend gemm_ = GemmBackend::RowAxpy;
@@ -180,7 +204,7 @@ private:
     std::vector<std::uint64_t> node_im2col_ns_; // per-node im2col nanoseconds (Conv nodes, Im2Col backend, profiling only)
     std::vector<std::uint64_t> node_gemm_ns_;   // per-node GEMM nanoseconds (same)
     std::vector<Shape> shapes_;                 // declared shape of every tensor id
-    std::vector<std::vector<float>> storage_;   // owned buffer per tensor id (empty for input, constants, Reshape outputs)
+    std::vector<std::vector<float>> storage_;   // owned buffer per tensor id (empty for input, constants, Reshape outputs; all empty with Planned)
     std::vector<TensorView> views_;             // where each tensor's data lives right now (reset per run)
 };
 

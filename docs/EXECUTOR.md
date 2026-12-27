@@ -1,7 +1,8 @@
 # ConvRT graph executor (Phase 4)
 
 `convrt::runtime::Executor` runs a loaded ResNet-18 `Model` end to end with the Phase 3 scalar reference operators.
-It is deliberately simple: correctness first, no memory planning, fusion or threading.
+It is deliberately simple: correctness first, no graph transformations or threading. Later phases added optional backends (`ExecutorOptions`) and, in
+Phase 13, optional memory planning; the defaults below are still those of Phase 4.
 
 ## Interface
 
@@ -23,7 +24,8 @@ Per-tensor tables indexed by tensor id, built once in `create`:
 | Table | Content |
 |---|---|
 | `shapes_` | declared shape of every tensor (from the Model) |
-| `storage_` | owned `std::vector<float>` for every non-constant, non-input, non-Reshape tensor |
+| `storage_` | owned `std::vector<float>` for every non-constant, non-input, non-Reshape tensor (`MemoryStrategy::Separate`, the default) |
+| `plan_`, `arena_` | with `MemoryStrategy::Planned` instead: offset and lifetime per tensor, and one 64-byte-aligned block ([PHASE13.md](PHASE13.md)) |
 | `views_` | the resolved `TensorView` of every tensor, used by `run` |
 
 Nothing depends on fixed node indices or tensor numbering: the graph is walked through `Model::nodes()` and the input and
@@ -35,7 +37,7 @@ output tensors are found by their `TensorKind`.
 |---|---|
 | Constant | `Model::weight_data(id)`: used in place, never copied |
 | Graph input | the caller's input view, set at the start of each `run` |
-| Intermediate / graph output | the executor-owned buffer for that tensor |
+| Intermediate / graph output | the executor-owned buffer for that tensor, or its region of the arena |
 | Reshape output | the Reshape input's storage with the new shape (alias, no buffer) |
 
 ## Validation in `create`
@@ -50,12 +52,12 @@ every tensor is produced.
 ## Validation in `run`
 
 Executor valid; input passes `validate_view`; input shape equals `[1,3,224,224]` exactly; input does not overlap any
-executor-owned buffer (`Aliasing`). Then nodes execute in file order, each operator doing its own full validation.
+executor-owned buffer, the arena or the workspace (`Aliasing`). Then nodes execute in file order, each operator doing its own full validation.
 
 ## Execution
 
 Nodes run in the order stored in the model (a valid topological order, checked in `create`). Each non-Reshape node writes
-its own buffer; Reshape only re-labels the shape. Accumulation order inside the operators is fixed, so results are
+its own buffer (or arena region, which never overlaps that of a tensor still needed); Reshape only re-labels the shape. Accumulation order inside the operators is fixed, so results are
 bit-for-bit deterministic between runs and between executors.
 
 ## Errors
@@ -82,7 +84,8 @@ through a test-only `friend struct ExecutorInspector` defined in the test, not t
 ## Limitations
 
 * Fixed `[1,3,224,224]` FP32 NCHW; one input, one output.
-* Intermediates are never reused: about 23 MB (22,986,656 bytes) of buffers (see `storage_bytes()`).
+* By default intermediates are never reused: about 23 MB (22,986,656 bytes) of buffers (see `storage_bytes()`). `MemoryStrategy::Planned` needs 6,422,528
+  bytes; intermediate tensors are then overwritten during a run and cannot be inspected afterwards.
 * Scalar, single-threaded kernels: slow, especially unoptimised builds.
 * Unsupported-operator and missing-tensor construction errors exist in code but cannot be reached from a `Model` built by
   the loader, so they are not exercised by tests; the error-path tests corrupt the executor's declared shapes instead.

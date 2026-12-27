@@ -154,6 +154,12 @@ static void test_config() {
     CHECK(parse({"--maxpool", "optimised"}, c, e) && c.maxpool_kernel == "optimised");  // independent of the convolution backend
     CHECK(parse({"--conv", "im2col", "--gemm", "avx2", "--maxpool", "avx2"}, c, e) && c.maxpool_kernel == "avx2");
     CHECK(!parse({"--maxpool", "turbo"}, c, e) && !parse({"--maxpool"}, c, e));
+    // Phase 13: memory strategy
+    CHECK(c.memory == "separate" && !c.print_memory_plan);
+    CHECK(parse({"--memory", "planned"}, c, e) && c.memory == "planned" && !c.print_memory_plan);
+    CHECK(parse({"--print-memory-plan", "--conv", "fused", "--gemm", "avx2", "--memory", "planned"}, c, e) && c.print_memory_plan && c.conv_backend == "fused");
+    CHECK(parse({"--memory", "separate"}, c, e) && c.memory == "separate");
+    CHECK(!parse({"--memory", "arena"}, c, e) && !parse({"--memory"}, c, e) && !parse({"--print-memory-plan"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--gemm", "fast"}, c, e));
     // Phase 12: AVX2 GEMM variants
     for (const char* g : {"avx2fma", "avx2packed", "avx2packedfma"}) {

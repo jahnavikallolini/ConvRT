@@ -68,6 +68,7 @@ add_library(convrt_runtime STATIC
     src/runtime/tensor.cpp
     src/runtime/model_bridge.cpp
     src/runtime/executor.cpp
+    src/runtime/memory_planner.cpp
     src/runtime/operators/conv.cpp
     src/runtime/operators/conv_im2col.cpp
     src/runtime/operators/conv_fused.cpp
@@ -198,3 +199,18 @@ target_compile_options(test_executor_variants PRIVATE /W4)
 add_test(NAME executor_variants COMMAND test_executor_variants
     ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
     ${CMAKE_SOURCE_DIR}/artifacts/real_images)
+
+# Phase 13: static memory planner (synthetic graphs, no model) and the executor with the planned arena against separate buffers
+add_executable(test_memory_planner tests/test_memory_planner.cpp)
+target_link_libraries(test_memory_planner PRIVATE convrt_runtime)
+target_compile_options(test_memory_planner PRIVATE /W4)
+add_test(NAME memory_planner COMMAND test_memory_planner)
+add_executable(test_executor_memory tests/test_executor_memory.cpp)
+target_link_libraries(test_executor_memory PRIVATE convrt_runtime)
+target_compile_options(test_executor_memory PRIVATE /W4)
+target_compile_definitions(test_executor_memory PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+foreach(part direct scalar im2col fused kernels lifecycle)
+    add_test(NAME executor_memory_${part} COMMAND test_executor_memory
+        ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
+        ${CMAKE_SOURCE_DIR}/artifacts/real_images ${part})
+endforeach()

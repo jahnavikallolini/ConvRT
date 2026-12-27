@@ -37,13 +37,13 @@ struct Backend {
     std::vector<double> conv_ms, panel_ms, gemm_ms;  // per round, summed over the 20 Conv nodes: node time, im2col or panel generation, GEMM (--node-times)
     std::vector<double> pool_ms;  // MaxPool node time of each round (only with --node-times)
     std::string checksum;
-    double create_ms = 0;
+    double create_ms = 0, first_ms = 0;  // first_ms: the very first run of this executor
 };
 }  // namespace
 
 int main(int argc, char** argv) {
     std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
-    int rounds = 30, warmup = 2;
+    int rounds = 30, warmup = 2, burst = 0;
     std::vector<std::string> configs;
     std::uint64_t affinity = 0;  // 0 = not pinned
     bool phase8_only = false, phase9 = false, phase10 = false, phase11 = false, sweep11 = false, narrow_sweep = false, node_times = false;
@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
         if (a == "--model" && i + 1 < argc) model_path = argv[++i];
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
+        else if (a == "--burst" && i + 1 < argc) burst = std::atoi(argv[++i]);  // Phase 13: untimed runs of the same executor right before each timed one (its own data is then in the caches)
         else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
         else if (a == "--affinity" && i + 1 < argc) affinity = std::strtoull(argv[++i], nullptr, 0);  // logical-processor mask of the measuring thread
         else if (a == "--config" && i + 1 < argc) configs.push_back(argv[++i]);  // Phase 12: explicit list; the first one is the baseline
@@ -63,11 +64,11 @@ int main(int argc, char** argv) {
         else if (a == "--phase9") phase9 = true;  // Phase 9: AVX2 and Blocked, each with the reference and the optimised im2col
         else if (a == "--phase8") phase8_only = true;  // only rowaxpy, blocked, packed and the avx2 backends
         else {
-            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10|--phase11|--phase11-sweep | --config NAME=conv:gemm:BM,BN,BK,NR:PBN,PBK ...] [--node-times] [--affinity MASK] [--output report.json]\n");
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10|--phase11|--phase11-sweep | --config NAME=conv:gemm:BM,BN,BK,NR[:PBN,PBK][@separate|@planned] ...] [--burst N] [--node-times] [--affinity MASK] [--output report.json]\n");
             return 2;
         }
     }
-    if (rounds < 1 || rounds > 10000 || warmup < 0) return 2;
+    if (rounds < 1 || rounds > 10000 || warmup < 0 || burst < 0 || burst > 100) return 2;
     if (affinity && !SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(affinity))) { std::fprintf(stderr, "cannot set the affinity mask\n"); return 1; }
 
     cm::LoadResult loaded = cm::load_model(model_path);
@@ -95,7 +96,14 @@ int main(int argc, char** argv) {
         backends.back()->options.panel_bn = bn;  // 0 = the fused default
         backends.back()->options.panel_bk = bk;
     };
-    for (const std::string& c : configs) {  // NAME=im2col|fused:<gemm name>:BM,BN,BK,NR[:PBN,PBK]; im2col uses the optimised im2col kernel
+    bool any_planned = false;
+    for (const std::string& arg : configs) {  // NAME=im2col|fused:<gemm name>:BM,BN,BK,NR[:PBN,PBK][@separate|@planned]; im2col uses the optimised im2col kernel
+        const std::size_t at = arg.rfind('@');
+        const std::string c = arg.substr(0, at), memory = at == std::string::npos ? "separate" : arg.substr(at + 1);
+        if (memory != "separate" && memory != "planned") {
+            std::fprintf(stderr, "bad --config '%s'\n", arg.c_str());
+            return 2;
+        }
         const std::size_t eq = c.find('=');
         char conv[16] = {}, gemm[24] = {};
         cr::GemmTiles t;
@@ -111,6 +119,10 @@ int main(int argc, char** argv) {
         const std::string name = c.substr(0, eq);
         if (fused) add_fused(name.c_str(), static_cast<cr::GemmBackend>(g), t, bn, bk);
         else add(name.c_str(), static_cast<cr::GemmBackend>(g), t, cr::Im2ColKernel::Optimised);
+        if (memory == "planned") {
+            backends.back()->options.memory = cr::MemoryStrategy::Planned;
+            any_planned = true;
+        }
     }
     if (phase11 && !sweep11) {  // index 0 is the baseline: the Phase 8 AVX2 backend with the Phase 6 im2col (the 1.00x row)
         if (!cr::avx2_supported()) { std::fprintf(stderr, "--phase11 needs AVX2\n"); return 1; }
@@ -219,13 +231,14 @@ int main(int argc, char** argv) {
         return true;
     };
     for (int w = 0; w < warmup; ++w)
-        for (auto& b : backends) if (!run_once(*b, nullptr)) return 1;
+        for (auto& b : backends) if (!run_once(*b, w == 0 && !node_times ? &b->first_ms : nullptr)) return 1;
 
     const std::size_t nb = backends.size();
     const std::size_t alt = phase9 ? 2 : 1;  // (Phase 10: the first optimised MaxPool)  // second baseline: Phase 7 blocked (with the reference im2col in --phase9)
     for (int r = 0; r < rounds; ++r) {
         for (std::size_t k = 0; k < nb; ++k) {  // rotate the starting backend so no backend always follows the same one
             Backend& b = *backends[(static_cast<std::size_t>(r) + k) % nb];
+            for (int u = 0; u < burst; ++u) if (!run_once(b, nullptr)) return 1;
             double ms = 0;
             if (!run_once(b, &ms)) return 1;
             b.ms.resize(static_cast<std::size_t>(r) + 1);
@@ -262,9 +275,10 @@ int main(int argc, char** argv) {
     j.field("rounds", rounds);
     j.field("affinity_mask", affinity);
     j.field("warmup_passes", warmup);
+    j.field("burst_untimed_runs", burst);
     j.field("output_checksum_fnv1a64", backends[0]->checksum);
     if (any_fma) j.field("fma_output_checksum_fnv1a64", fma_checksum);
-    j.field("mode", !configs.empty() ? "phase12_configs" : sweep11 ? "phase11_sweep" : phase11 ? "phase11" : phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
+    j.field("mode", any_planned ? "phase13_memory" : !configs.empty() ? "phase12_configs" : sweep11 ? "phase11_sweep" : phase11 ? "phase11" : phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
     j.field("node_times_enabled", node_times);
     j.field("second_baseline", backends[alt]->name);
     j.field("note", "each round runs every backend once in rotating order; speedup = median over rounds of reference_ms/backend_ms for the same round");
@@ -296,6 +310,9 @@ int main(int argc, char** argv) {
         j.field("packing_ms", static_cast<double>(b->ex.packing_nanoseconds()) / 1e6);
         j.field("packed_weight_bytes", b->ex.packed_weight_bytes());
         j.field("workspace_bytes", b->ex.workspace_bytes());
+        j.field("memory_strategy", std::string(cr::to_string(b->ex.memory_strategy())));
+        j.field("intermediate_storage_bytes", b->ex.storage_bytes());
+        j.field("first_run_ms", b->first_ms);
         j.field("mean_ms", s.mean);
         j.field("median_ms", s.median);
         j.field("p95_ms", s.p95);
