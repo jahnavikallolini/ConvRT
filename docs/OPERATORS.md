@@ -1,7 +1,7 @@
 # ConvRT reference operators and tensor views (Phase 3)
 
 Scalar, unoptimised C++17 reference implementations of the seven operators of the `.cvrt` v1.0 operator set.
-They define the correct answer that later optimised kernels (Phase 4+) are tested against. Source:
+They define the correct answer that the optimised kernels of later phases are tested against, and are still the default. Source:
 `src/runtime/` (`tensor.*`, `model_bridge.*`, `operators/`). Tests: `tests/test_operators.cpp`.
 
 ## Tensor representation
@@ -49,4 +49,4 @@ per-operator tests with hand-calculated expected values (arithmetic shown in the
 and an integration group that loads `artifacts/model/resnet18.cvrt`, maps all 49 nodes' attributes and declared
 shapes onto the runtime API, and compares stem, layer1 and the avgpool/Gemm tail against the tracked PyTorch tensors in
 `artifacts/reference/ref_0` (measured max abs difference 1e-6 .. 5e-6). The integration group applies operators node by
-node with a test-only dispatcher; there is no graph executor yet.
+node with a test-only dispatcher, independent of the graph executor ([EXECUTOR.md](EXECUTOR.md)).

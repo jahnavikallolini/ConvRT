@@ -1,8 +1,8 @@
 # ConvRT graph executor (Phase 4)
 
 `convrt::runtime::Executor` runs a loaded ResNet-18 `Model` end to end with the Phase 3 scalar reference operators.
-It is deliberately simple: correctness first, no graph transformations or threading. Later phases added optional backends (`ExecutorOptions`) and, in
-Phase 13, optional memory planning, and in Phase 14 optional worker threads; the defaults below are still those of Phase 4.
+In this default form it is deliberately simple: correctness first, no graph transformations, no threads. Later phases added optional backends (`ExecutorOptions`) and, in
+Phase 13, optional memory planning, and in Phase 14 optional worker threads; the defaults below are still those of Phase 4. For the whole picture see [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md).
 
 ## Interface
 

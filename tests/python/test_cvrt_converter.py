@@ -5,7 +5,10 @@ The converter is run as a subprocess (the same way a user runs it). The checks b
 re-derive facts independently (zlib, hashlib, onnx, struct) rather than reusing converter code;
 expected numbers are copied from docs/CVRT_FORMAT.md section 13.
 """
+import getpass
 import hashlib
+import re
+import socket
 import struct
 import subprocess
 import sys
@@ -64,8 +67,12 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.a).hexdigest(), hashlib.sha256(self.b).hexdigest())
 
     def test_03_no_paths_or_host_info_in_file(self):
-        for s in (str(self.out_a), str(self.out_b), self.out_a.name, self.out_b.name, str(ROOT), "jkall", "Users"):
+        for s in (str(self.out_a), str(self.out_b), self.out_a.name, self.out_b.name, str(ROOT), str(Path.home()), "Users"):
             self.assertNotIn(s.encode(), self.a, s)
+        # User and machine name of whoever runs the test: whole words in everything before the weights (a short name could occur in weight bytes by chance).
+        metadata = self.a[:SECTIONS[-1][1]]
+        for name in {getpass.getuser(), Path.home().name, socket.gethostname()} - {""}:
+            self.assertIsNone(re.search(rb"(?<!\w)" + re.escape(name.encode()) + rb"(?!\w)", metadata, re.IGNORECASE), name)
 
     def test_04_independent_crc(self):
         stored = struct.unpack_from("<I", self.a, 108)[0]

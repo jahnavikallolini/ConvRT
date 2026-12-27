@@ -1,7 +1,7 @@
-# ConvRT benchmarks (Phase 5)
+# ConvRT benchmarks
 
-This phase **measures** the current scalar, single-threaded reference runtime. Nothing in the inference path was
-optimised. The only change to production code is the optional per-node profiling hook on `Executor`.
+How `convrt_benchmark` works. It was written in Phase 5 to measure the scalar baseline and since then takes options for every backend. With default options it still measures the reference path.
+For results see [FINAL_PERFORMANCE.md](FINAL_PERFORMANCE.md).
 
 ## Build and run
 
@@ -9,8 +9,10 @@ From an "x64 Native Tools" / Developer prompt (the benchmark needs `artifacts/mo
 
     cmake --preset release
     cmake --build --preset release
-    build\release\convrt_benchmark.exe --output benchmarks\results\baseline_release.json
+    build\release\convrt_benchmark.exe --output out.json
+    build\release\convrt_benchmark.exe --conv fused --gemm avx2fma --tile 6,128,512,16 --maxpool avx2 --memory planned --threads 10 --affinity mixed --schedule dynamic
 
+Do not write to an existing file in `benchmarks/results/`: those reports are the historical record, and `--output` overwrites.
 Run the correctness tests first (`ctest --preset release`), and do not run other CPU-heavy work during a measurement.
 Debug builds work but print a warning: their numbers are not a baseline.
 
@@ -22,12 +24,21 @@ Debug builds work but print a warning: their numbers are not a baseline.
 | `--repetitions <n>` | 3 | independent repetitions, at least 1 |
 | `--profile-iterations <n>` | 3 | separate profiled runs per repetition, 0 skips profiling |
 | `--seed <n>` | 0 | input seed |
+| `--conv`, `--panel`, `--im2col` | `direct`, `128,256`, `reference` | convolution backend and its details |
+| `--gemm`, `--tile` | `rowaxpy`, `3,128,512,16` | GEMM kernel and tile sizes |
+| `--maxpool`, `--memory`, `--print-memory-plan` | `reference`, `separate`, off | MaxPool kernel, storage of intermediate tensors |
+| `--threads`, `--affinity`, `--schedule` | 1, `default`, `static` | threads per inference |
 | `--output <path>` | none | JSON report |
+
+`--help` lists the accepted values.
 
 Invalid, zero (where not allowed), negative, non-numeric or over-large (above 1,000,000) counts are rejected with exit code 2.
 
 CTest runs `benchmark_support` (unit tests plus the executor profiling hook) and `benchmark_smoke` (one repetition, one
 measured run, one profiled run). It never runs a real benchmark.
+
+This program measures one configuration per process. To **compare** configurations use the interleaving tools instead: `convrt_interleaved_bench` (one thread), `convrt_parallel_bench` (threads), and the scripts
+`benchmarks/phase12_replicate.py`, `phase13_memory.py` and `phase14_threads.py`, which repeat them over several processes.
 
 ## Methodology
 
@@ -86,7 +97,7 @@ serializer, key order and number format every time).
 ## Limitations
 
 * One machine, one model, batch 1; run-to-run noise from turbo, thermal and background activity on a laptop CPU is not
-  controlled (no affinity pinning or power-plan changes).
-* The scalar reference kernels are deliberately unoptimised, so the baseline says how slow the starting point is, not how
+  controlled. By default the process is not pinned, so Windows may place it on a slow core; use `--affinity`.
+* The scalar reference kernels are deliberately unoptimised, so the default options say how slow the starting point is, not how
   fast ConvRT can be.
 * Debug numbers are only for smoke testing.

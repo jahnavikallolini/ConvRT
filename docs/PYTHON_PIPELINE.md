@@ -1,0 +1,131 @@
+# Python pipeline: export, references, conversion
+
+How the model and the reference data are produced and checked before any C++ runs. This text was part of the README up to Phase 14.
+
+Versions used: Python 3.12.16, torch 2.12.0+cpu, torchvision 0.27.0+cpu, onnx 1.24.0, onnxruntime 1.32.0, numpy 2.5.5, Pillow 13.0.0. Other versions were not tested; the stored
+references and the ONNX file are tracked, so a different version only matters when they are regenerated.
+
+## Phase 1: model export and references (Python)
+
+Scripts in `python/` are independent of the C++ build. Run from the repo root
+with the `convrt` conda environment:
+
+    conda activate convrt
+    set PYTHONUTF8=1     # Windows cmd; the exporter prints emoji (PowerShell: $env:PYTHONUTF8=1)
+    python python/export_resnet18.py        # artifacts/model/resnet18.onnx
+    python python/inspect_onnx.py           # artifacts/reports/onnx_graph.txt
+    python python/generate_references.py    # artifacts/reference/
+    python python/compare_outputs.py        # artifacts/reports/comparison.txt
+
+Scripts refuse to overwrite existing artifacts unless given `--force`
+(export and generate_references).
+
+Reference format: `.npy` float32 NCHW. `artifacts/reference/manifest.json` lists
+every tensor's file and shape. Inputs are seeded N(0,1) tensors (seeds 0,1,2),
+not images; no resize/crop/ImageNet normalisation is applied.
+
+## Phase 1 validation
+
+Run order (after the Phase 1 steps above), all from the repo root in the `convrt` env:
+
+    python python/validate_intermediates.py   # synthetic inputs, every stage
+    python python/validate_images.py          # real images (needs images/, see below)
+
+Both scripts refuse to overwrite existing outputs unless `--force` is given
+(`validate_intermediates.py --force` rebuilds the validation model).
+Pillow (already installed with torchvision) is the only extra dependency.
+
+### A. Synthetic-input intermediate validation (completed)
+`validate_intermediates.py` copies the production model's graph into a separate
+`artifacts/model/resnet18_validation.onnx`, adding stage tensors as extra graph
+outputs. The production `resnet18.onnx` is never modified. Tensors are found from
+graph structure (first Conv->Relu, the MaxPool, every 2nd Add->Relu for layer ends,
+ReduceMean, Gemm), then shape-checked against the PyTorch references and checked
+for the expected consumers; the script aborts rather than guess. Result:
+`artifacts/reports/intermediate_comparison.txt`.
+
+Measured worst max-abs error over the 3 seeded N(0,1) inputs (PyTorch vs ORT CPU, FP32):
+
+| stage | ONNX tensor | max abs |
+|---|---|---|
+| stem_relu | relu | 2.1e-6 |
+| stem_maxpool | max_pool2d | 2.1e-6 |
+| layer1 | relu_4 | 4.3e-6 |
+| layer2 | relu_8 | 3.4e-6 |
+| layer3 | relu_12 | 2.5e-6 |
+| layer4 | relu_16 | 1.2e-5 |
+| avgpool | mean | 3.8e-6 |
+| logits | logits | 5.0e-6 |
+
+Mean abs error is 3e-8 to 1e-6 and RMSE 7e-8 to 1.3e-6 per stage (full table in the report).
+These are consistent with FP32 rounding/reordering differences; nothing anomalous was found.
+
+### B. Real-image validation (completed, 10 images)
+Images come from Wikimedia Commons (CC0 / CC BY only). `images/SOURCES.csv` (tracked)
+pins, per image: source URL, author, licence and the **sha256 of the stored file**; the
+same values are copied into `artifacts/real_images/manifest.json`. The `.jpg` files are
+git-ignored and are recreated and verified with:
+
+    python python/fetch_images.py                # downloads missing files, verifies each against its pinned sha256
+    python python/validate_images.py             # first run; add --force to overwrite existing outputs
+    python python/validate_images.py --check     # writes nothing; recomputes and requires bit-identical tensors/logits
+
+`fetch_images.py` never replaces an existing file whose hash differs from the pin (it
+errors; `--replace` overrides), deletes nothing, and refuses a download whose hash
+differs. `validate_images.py` also refuses to run if any image disagrees with its pin.
+(`fetch_images.py --pin` is for maintainers adding new images.)
+
+**Fresh clone:** `conda activate convrt`, then `python python/fetch_images.py` and
+`python python/validate_images.py --check`. The model, synthetic references and real-image
+tensors are tracked, so `export_resnet18.py`/`generate_references.py` need not be rerun
+(they would refuse to overwrite without `--force`).
+
+Preprocessing (torchvision standard): RGB -> Resize 256 on the **shorter side**
+(bilinear, antialias, aspect ratio kept; not a 256x256 squash) -> CenterCrop 224 -> /255
+-> Normalize mean [0.485,0.456,0.406], std [0.229,0.224,0.225]; FP32 NCHW. The saved
+`input_XX.npy` tensor is fed to both PyTorch and ONNX Runtime.
+Outputs: `artifacts/real_images/{input_XX,logits_XX}.npy`, `manifest.json`,
+`artifacts/reports/real_image_comparison.txt`.
+
+Measured (PyTorch vs ORT CPU, production model, final logits):
+
+| image | max abs | mean abs | RMSE | top-1 torch/ORT |
+|---|---|---|---|---|
+| golden_retriever | 5.5e-6 | 1.2e-6 | 1.5e-6 | 207/207 |
+| zebra | 1.05e-5 | 2.2e-6 | 2.7e-6 | 340/340 |
+| lighthouse | 8.1e-6 | 1.3e-6 | 1.7e-6 | 437/437 |
+| steam_locomotive | 7.6e-6 | 1.5e-6 | 1.9e-6 | 820/820 |
+| strawberries | 7.6e-6 | 1.4e-6 | 1.8e-6 | 949/949 |
+| giraffe | 1.05e-5 | 1.5e-6 | 1.9e-6 | 275/275 |
+| banana | 8.6e-6 | 2.1e-6 | 2.5e-6 | 954/954 |
+| bicycles | 6.2e-6 | 1.4e-6 | 1.8e-6 | 489/489 |
+| espresso_cup | 1.34e-5 | 2.3e-6 | 2.9e-6 | 967/967 |
+| mount_fuji | 1.05e-5 | 1.6e-6 | 2.0e-6 | 980/980 |
+
+Aggregate: max abs 1.34e-5, mean of per-image MAE 1.6e-6, pooled RMSE 2.1e-6; top-1
+agreement 10/10 (target ~1e-4 met). A rerun with `--force` reproduced bit-identical `.npy` files.
+
+Limitations: 10 images is a small sample. The comparison measures PyTorch-vs-ONNX
+agreement, not accuracy: ResNet-18 itself labelled the giraffe photo "African hunting
+dog" and the bicycles photo "chainlink fence" (both frames are cluttered); that does not
+affect the equivalence result. Stored images are Commons renderings at most 1280 px wide,
+not originals. Per-stage comparison on real images was not run (stage comparison uses synthetic inputs).
+
+### Attribution
+See [images/README.md](../images/README.md).
+
+## Phase 2.2: ONNX -> `.cvrt` converter (Python)
+
+Format spec: [CVRT_FORMAT.md](CVRT_FORMAT.md) (authoritative). From the repo root in the `convrt` env:
+
+    python python/convert_to_cvrt.py                    # artifacts/model/resnet18.onnx -> artifacts/model/resnet18.cvrt
+    python python/convert_to_cvrt.py --onnx IN.onnx --out OUT.cvrt [--force]
+    python python/validate_cvrt.py artifacts/model/resnet18.cvrt --source-onnx artifacts/model/resnet18.onnx [--canonical]
+    python -m unittest discover -s tests/python -v      # ~1 min, 86 tests: determinism, integrity, corruption/rejection cases
+
+The converter refuses to write over its own source ONNX, reports malformed input as a clear error (no traceback), and validates the ONNX graph (checker + exact ResNet-18 structure), refuses to overwrite
+an existing output without `--force`, and re-validates the written bytes with `validate_cvrt.py`
+(an independent parser of the binary; generic mode = what a loader must accept, `--canonical` = exactly what the converter writes, e.g. weight tiling and section order; header, directory, bounds, alignment, zero padding, CRC-32,
+source SHA-256, tensor/node references, shape rules and the mandatory ResNet-18 structure check).
+Output is deterministic: identical ONNX bytes give byte-identical files for any output path or
+working directory. The generated `.cvrt` (46,751,872 bytes) is a build artifact and is not committed by default.

@@ -1,6 +1,6 @@
 # ConvRT `.cvrt` model format, version 1.0 (specification)
 
-Status: **design only (Phase 2.1)**. No writer or reader exists yet. Numbers marked
+Status: **implemented**. Writer: `python/convert_to_cvrt.py`; readers: `python/validate_cvrt.py` and the C++ loader in `src/model/`. Numbers marked
 *(measured)* were extracted from `artifacts/model/resnet18.onnx` (opset 18, IR 10,
 producer pytorch 2.12.0+cpu, no external data); *(derived)* numbers follow from the layout rules below.
 Everything in this file is normative except sections titled *Example*, *Rationale* and *Open questions*.
@@ -402,7 +402,6 @@ Decisions fixed by review:
 - Whole-file `file_crc32` is verified by default; SOURCE_DIGEST is stored in an optional section.
 - Serialization is deterministic (§12.1) and tested in Phase 2.2.
 
-Deferred (not open design questions):
-1. **Loader error-code enumeration** (e.g. `Corrupt`, `UnsupportedVersion`, `UnsupportedFeature`, `UnsupportedModel`, `ChecksumMissing`, `ChecksumMismatch`, `Io`) is deferred to the Phase 2.3 loader design.
+The loader's error codes, left open by the original design, are defined in `src/model/load_error.h`.
 
-No other open questions remain for the format itself.
+No open questions remain for the format itself.
