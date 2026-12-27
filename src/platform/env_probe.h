@@ -33,6 +33,7 @@ struct SimdSupport {
     bool cpu_has_fma = false;
     bool os_saves_ymm_state = false;
     bool avx2_usable() const { return cpu_has_avx2 && os_saves_ymm_state; }
+    bool fma_usable() const { return cpu_has_fma && os_saves_ymm_state; }  // os_saves_ymm_state is only set when CPUID reports AVX and OSXSAVE
 };
 SimdSupport detect_simd_support();
 

@@ -233,3 +233,10 @@ GEMM (portable Blocked, PackedBlocked, or the AVX2 micro-kernel), so the 7.03 Mi
 by default). Results are bit-identical to the Phase 7/8 backends (same ascending-k accumulation, no FMA). It is opt-in; every other backend and default
 is unchanged. Interleaved end-to-end (300 rounds, i7-1255U): fused AVX2 is 1.32x faster than AVX2 with the reference im2col and 1.23x faster than AVX2 with the optimised im2col
 (paired median, 95% CI [1.21, 1.24]); fused portable is 1.10x faster than the portable optimised-im2col stack. See [docs/PHASE11.md](docs/PHASE11.md).
+
+## Phase 12 - GEMM microkernel: register tiles, FMA, weight packing
+
+Three selectable variants of the AVX2 GEMM, for `--conv im2col` and `--conv fused`: `--gemm avx2fma` (fused multiply-add), `avx2packed` (weights packed once in `Executor::create()`) and `avx2packedfma`. Defaults are unchanged.
+End to end on the fused backend, over independent processes: **FMA with the 6x16 tile is 1.59x faster** than the Phase 11 AVX2 stack on both P-cores and E-cores. Packing costs 43 MiB and adds nothing measurable on top of FMA.
+`avx2packed` is bit-identical to the other backends; FMA is not (max difference 2.3e-5 in any tensor, 8.1e-6 in the logits, top-1 agreement 13/13).
+Fastest configuration: `--conv fused --gemm avx2fma --tile 6,128,512,16`. See [docs/PHASE12.md](docs/PHASE12.md).

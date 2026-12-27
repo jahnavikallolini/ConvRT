@@ -22,11 +22,12 @@ inline constexpr u32 kDefaultPanelBn = 128;  // spatial positions per panel (the
 inline constexpr u32 kDefaultPanelBk = 256;  // reduction steps per panel (128 KiB panel with bn = 128; chosen by the interleaved sweep in docs/PHASE11.md)
 
 struct FusedSelection {
-    GemmBackend backend = GemmBackend::Blocked;  // Blocked, PackedBlocked or Avx2Blocked; RowAxpy has no panel form and is rejected
+    GemmBackend backend = GemmBackend::Blocked;  // any backend except RowAxpy, which has no panel form and is rejected
     GemmTiles tiles;                             // bm and nr are used; tiles.bn and tiles.bk are NOT (the panel size below is)
     u32 panel_bn = kDefaultPanelBn;
     u32 panel_bk = kDefaultPanelBk;
-    const float* packed = nullptr;               // PackedBlocked only: gemm_pack_weights() of this convolution's weights with tiles.bm
+    const float* packed = nullptr;               // PackedBlocked: gemm_pack_weights() of this convolution's weights with tiles.bm;
+                                                 // Avx2Packed, Avx2PackedFma: gemm_pack_weights_blocks() with tiles.bm and panel_bk
     u64 packed_count = 0;
     ConvPhaseTimes* times = nullptr;             // profiling only: im2col_ns = panel generation, gemm_ns = zeroing + panel GEMM + bias
 };
@@ -40,7 +41,7 @@ Status fused_workspace_floats(const Shape& x, const Shape& w, const model::ConvA
 Status im2col_panel(const TensorView& x, const model::ConvAttrs& a, u32 n, u64 k0, u64 kn, u64 p0, u64 np, float* out, u64 out_count) noexcept;
 
 // Same contract and validation as conv_im2col(): `workspace` (caller-owned, at least fused_workspace_floats floats) must not overlap any tensor
-// or the packed weights. Nothing is written to y on failure. AVX2 is used only for GemmBackend::Avx2Blocked, after the CPU and OS check
+// or the packed weights. Nothing is written to y on failure. AVX2 is used only for the Avx2* backends, after the CPU and OS check
 // (Unsupported otherwise, before the first write).
 Status conv_fused(const TensorView& x, const TensorView& w, const TensorView& bias, const model::ConvAttrs& attrs, const MutableTensorView& y,
                   float* workspace, u64 workspace_count, const FusedSelection& sel) noexcept;

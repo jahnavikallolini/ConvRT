@@ -6,7 +6,7 @@
 
 #include "runtime/cpu_features.h"
 #include "runtime/operators/conv_common.h"
-#include "runtime/operators/gemm_avx2.h"
+#include "runtime/operators/gemm_avx2_dispatch.h"
 #include "runtime/operators/gemm_panel.h"
 #include "runtime/operators/window.h"
 
@@ -147,15 +147,15 @@ Status conv_fused(const TensorView& x, const TensorView& w, const TensorView& bi
     Status st = detail::conv_validate(x, w, bias, a, y, expect);
     if (!st.ok()) return st;
     // everything that can be rejected is rejected before the first write to y
-    const bool packed = sel.backend == GemmBackend::PackedBlocked;
-    if (sel.backend != GemmBackend::Blocked && !packed && sel.backend != GemmBackend::Avx2Blocked) {
-        return make_error(StatusCode::InvalidParameter, kOp, "the fused convolution needs the Blocked, PackedBlocked or Avx2Blocked GEMM");
+    const bool packed = gemm_is_packed(sel.backend);
+    if (!gemm_is_known(sel.backend) || sel.backend == GemmBackend::RowAxpy) {
+        return make_error(StatusCode::InvalidParameter, kOp, "the fused convolution needs a blocked GEMM backend (not RowAxpy)");
     }
     st = validate_tiles(sel.tiles);
     if (!st.ok()) return st;
     st = check_panel_dims(sel.panel_bn, sel.panel_bk);
     if (!st.ok()) return st;
-    if (sel.backend == GemmBackend::Avx2Blocked) {
+    if (gemm_needs_avx2(sel.backend)) {
         if (!avx2_supported()) return make_error(StatusCode::Unsupported, kOp, "the AVX2 GEMM needs a CPU and OS with AVX2 and YMM state support");
         if (sel.tiles.nr != 8 && sel.tiles.nr != 16) return make_error(StatusCode::InvalidParameter, kOp, "the AVX2 GEMM needs tile nr 8 or 16, got %u", sel.tiles.nr);
     }
@@ -191,7 +191,7 @@ Status conv_fused(const TensorView& x, const TensorView& w, const TensorView& bi
     using Clock = std::chrono::steady_clock;
     ConvPhaseTimes* const times = sel.times;
     if (times != nullptr) *times = ConvPhaseTimes{};
-    const bool avx = sel.backend == GemmBackend::Avx2Blocked;
+    const bool avx = gemm_needs_avx2(sel.backend), use_fma = gemm_wants_fma(sel.backend) && fma_supported();
     const float* const wdata = packed ? sel.packed : w.data;
     const i64 in_plane = static_cast<i64>(x.shape.dims[1]) * g.H * g.W;
     for (u32 n = 0; n < x.shape.dims[0]; ++n) {
@@ -214,7 +214,7 @@ Status conv_fused(const TensorView& x, const TensorView& w, const TensorView& bi
                 const u64 kn = std::min(bk, K - k0);
                 panel_raw(xn, g, k0, kn, p0, np, workspace);
                 if (times != nullptr) charge(times->im2col_ns);
-                if (avx) avx2::gemm_panel_accumulate(w.data + k0, K, cout, workspace, kn, np, yn + p0, P, sel.tiles.bm, sel.tiles.nr);
+                if (avx) avx2_accumulate_block(sel.backend, use_fma, wdata, K, k0, kn, cout, workspace, np, np, yn + p0, P, sel.tiles);
                 else gemm_panel_accumulate(wdata, packed, K, k0, cout, workspace, kn, np, yn + p0, P, sel.tiles);
                 if (times != nullptr) charge(times->gemm_ns);
             }

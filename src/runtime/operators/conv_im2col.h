@@ -60,7 +60,7 @@ struct ConvPhaseTimes {
 struct GemmSelection {
     GemmBackend backend = GemmBackend::RowAxpy;
     GemmTiles tiles;                    // ignored by RowAxpy
-    const float* packed = nullptr;      // PackedBlocked only
+    const float* packed = nullptr;      // PackedBlocked: gemm_pack_weights(); Avx2Packed, Avx2PackedFma: gemm_pack_weights_blocks() with tiles.bm and tiles.bk
     u64 packed_count = 0;
     ConvPhaseTimes* times = nullptr;    // profiling only; null = no clock reads at all
     Im2ColKernel im2col = Im2ColKernel::Reference;

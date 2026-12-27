@@ -74,6 +74,8 @@ add_library(convrt_runtime STATIC
     src/runtime/operators/gemm_blocked.cpp
     src/runtime/operators/gemm_avx2_dispatch.cpp
     src/runtime/operators/gemm_avx2.cpp
+    src/runtime/operators/gemm_avx2_packed.cpp
+    src/runtime/operators/gemm_fma.cpp
     src/runtime/cpu_features.cpp
     src/runtime/operators/relu_add.cpp
     src/runtime/operators/maxpool.cpp
@@ -86,6 +88,10 @@ target_link_libraries(convrt_runtime PUBLIC convrt_model convrt_platform)
 set_source_files_properties(src/runtime/operators/gemm_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 # Phase 10: and to the AVX2 MaxPool file, which is likewise reached only through a CPU and OS check.
 set_source_files_properties(src/runtime/operators/maxpool_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+# Phase 12: the packed-weight AVX2 kernel, and the FMA kernels (MSVC has no FMA-only switch; the FMA intrinsics exist in this one file only and are
+# reached only when fma_supported() is true).
+set_source_files_properties(src/runtime/operators/gemm_avx2_packed.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2" OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/runtime/operators/gemm_avx2_tiles.inl")
+set_source_files_properties(src/runtime/operators/gemm_fma.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2" OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/runtime/operators/gemm_avx2_tiles.inl")
 target_compile_options(convrt_runtime PRIVATE /W4)
 target_compile_definitions(convrt_runtime PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
@@ -180,3 +186,15 @@ add_executable(test_conv_fused tests/test_conv_fused.cpp)
 target_link_libraries(test_conv_fused PRIVATE convrt_runtime)
 target_compile_options(test_conv_fused PRIVATE /W4)
 add_test(NAME conv_fused COMMAND test_conv_fused)
+
+# Phase 12: AVX2 GEMM variants (FMA, packed weights) at kernel/convolution level and in the whole network
+add_executable(test_gemm_variants tests/test_gemm_variants.cpp)
+target_link_libraries(test_gemm_variants PRIVATE convrt_runtime)
+target_compile_options(test_gemm_variants PRIVATE /W4)
+add_test(NAME gemm_variants COMMAND test_gemm_variants)
+add_executable(test_executor_variants tests/test_executor_variants.cpp)
+target_link_libraries(test_executor_variants PRIVATE convrt_runtime)
+target_compile_options(test_executor_variants PRIVATE /W4)
+add_test(NAME executor_variants COMMAND test_executor_variants
+    ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
+    ${CMAKE_SOURCE_DIR}/artifacts/real_images)

@@ -115,8 +115,8 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         if (a == "--gemm") {
-            if (v != "rowaxpy" && v != "blocked" && v != "packed" && v != "avx2") {
-                error = "invalid value '" + v + "' for --gemm (expected rowaxpy, blocked, packed or avx2)";
+            if (v != "rowaxpy" && v != "blocked" && v != "packed" && v != "avx2" && v != "avx2fma" && v != "avx2packed" && v != "avx2packedfma") {
+                error = "invalid value '" + v + "' for --gemm (expected rowaxpy, blocked, packed, avx2, avx2fma, avx2packed or avx2packedfma)";
                 return false;
             }
             c.gemm_backend = v;
@@ -227,6 +227,7 @@ std::string usage() {
            "  --conv <direct|im2col|fused>  convolution backend (default direct); fused = im2col built panel by panel inside the blocked GEMM (needs --gemm blocked, packed or avx2)\n"
            "  --panel <BN,BK>           panel size of --conv fused (default 128,256)\n"
            "  --gemm <rowaxpy|blocked|packed|avx2>  GEMM inside the im2col backend (default rowaxpy = Phase 6; the others need --conv im2col; avx2 needs AVX2 hardware and nr 8 or 16)\n"
+           "         avx2fma|avx2packed|avx2packedfma  Phase 12 variants of avx2: fused multiply-add (last bits differ), packed weights, both\n"
            "  --tile <BM,BN,BK,NR>      tile sizes for --gemm blocked/packed (NR 0, 8 or 16; default 3,128,512,16)\n"
            "  --im2col <reference|optimised>  routine that builds the im2col matrix (default reference; needs --conv im2col)\n"
            "  --maxpool <reference|optimised|avx2>  MaxPool kernel (default reference = the original; avx2 needs AVX2 hardware; any --conv)\n"

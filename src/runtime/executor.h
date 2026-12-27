@@ -29,15 +29,16 @@ struct ExecutorOptions {
     ConvBackend conv = ConvBackend::Direct;  // Direct: reference loops; Im2Col: im2col + scalar GEMM (needs a workspace)
     // Phase 7. Only meaningful with conv == Im2Col (any other GEMM backend with Direct is rejected). RowAxpy, the default,
     // is the Phase 6 GEMM. PackedBlocked packs every Conv weight matrix once, in create(); the executor owns the copy.
+    // Phase 12: Avx2Fma, Avx2Packed and Avx2PackedFma are experimental AVX2 variants (gemm_blocked.h); the packed ones also pack once, in create().
     GemmBackend gemm = GemmBackend::RowAxpy;
-    GemmTiles tiles;                         // used by Blocked, PackedBlocked and Avx2Blocked
+    GemmTiles tiles;                         // used by every backend except RowAxpy
     // Phase 9. Only meaningful with conv == Im2Col. Reference (default) is the Phase 6 im2col; Optimised builds the same matrix faster.
     Im2ColKernel im2col = Im2ColKernel::Reference;
     // Phase 10. Independent of the convolution and GEMM backends. Reference (default) is the original maxpool(); Optimised is portable C++;
     // Avx2 needs AVX2 and YMM state support (create() fails with Unsupported otherwise).
     MaxPoolKernel maxpool = MaxPoolKernel::Reference;
-    // Phase 11. conv == FusedIm2ColGemm builds the im2col matrix panel by panel inside the GEMM instead of storing it. It needs gemm == Blocked,
-    // PackedBlocked or Avx2Blocked (tiles.bm and tiles.nr apply; tiles.bn and tiles.bk do not) and takes its panel size from here: spatial positions
+    // Phase 11. conv == FusedIm2ColGemm builds the im2col matrix panel by panel inside the GEMM instead of storing it. It needs a blocked GEMM,
+    // i.e. anything but RowAxpy (tiles.bm and tiles.nr apply; tiles.bn and tiles.bk do not) and takes its panel size from here: spatial positions
     // per panel (panel_bn) and reduction steps per panel (panel_bk); 0 selects the defaults (kDefaultPanelBn, kDefaultPanelBk). Non-zero values with any
     // other convolution backend are rejected. The executor's workspace is then the largest panel, not the largest full im2col matrix.
     u32 panel_bn = 0;
@@ -69,6 +70,7 @@ public:
             panel_bk_ = other.panel_bk_;
             packed_ = std::move(other.packed_);
             packed_offset_ = std::move(other.packed_offset_);
+            packed_base_ = other.packed_base_;
             packing_ns_ = other.packing_ns_;
             workspace_ = std::move(other.workspace_);
             profiling_ = other.profiling_;
@@ -89,6 +91,7 @@ public:
             other.panel_bn_ = other.panel_bk_ = 0;
             other.packed_.clear();
             other.packed_offset_.clear();
+            other.packed_base_ = 0;
             other.packing_ns_ = 0;
             other.workspace_.clear();
             other.profiling_ = false;
@@ -124,7 +127,9 @@ public:
     // Phase 11: panel size of the fused convolution (0 for the other backends).
     u32 panel_bn() const noexcept { return panel_bn_; }
     u32 panel_bk() const noexcept { return panel_bk_; }
-    // Bytes of packed weight copies owned by the executor (0 unless gemm == PackedBlocked) and the time create() spent packing them.
+    // Phase 12: whether run() executes the FMA kernels: an FMA backend was selected and the CPU has FMA (otherwise that backend runs the non-FMA AVX2 kernel).
+    bool fma_active() const noexcept;
+    // Bytes of packed weight copies owned by the executor, padding included (0 unless gemm is a packed backend) and the time create() spent packing them.
     std::uint64_t packed_weight_bytes() const noexcept { return static_cast<std::uint64_t>(packed_.size()) * sizeof(float); }
     std::uint64_t packing_nanoseconds() const noexcept { return packing_ns_; }
     // Bytes of the shared im2col workspace (0 for the Direct backend); not included in storage_bytes().
@@ -166,7 +171,8 @@ private:
     Im2ColKernel im2col_kernel_ = Im2ColKernel::Reference;
     MaxPoolKernel maxpool_kernel_ = MaxPoolKernel::Reference;
     u32 panel_bn_ = 0, panel_bk_ = 0;
-    std::vector<float> packed_;                 // all packed Conv weight matrices, back to back (PackedBlocked only)
+    std::vector<float> packed_;                 // all packed Conv weight matrices, back to back (packed backends only)
+    std::uint64_t packed_base_ = 0;             // Avx2Packed*: floats skipped so that packed_.data() + packed_base_ is 64-byte aligned (stable under moves)
     std::vector<std::uint64_t> packed_offset_;  // per node index: float offset of its packed matrix in packed_ (unused entries: ~0)
     std::uint64_t packing_ns_ = 0;
     bool profiling_ = false;

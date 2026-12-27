@@ -115,7 +115,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown convolution backend");
     }
     backend_ = options.conv;
-    if (options.gemm != GemmBackend::RowAxpy && options.gemm != GemmBackend::Blocked && options.gemm != GemmBackend::PackedBlocked && options.gemm != GemmBackend::Avx2Blocked) {
+    if (!gemm_is_known(options.gemm)) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
     }
     const bool fused = options.conv == ConvBackend::FusedIm2ColGemm;
@@ -123,7 +123,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::InvalidParameter, kOp, "a blocked GEMM backend needs the Im2Col or the fused convolution backend");
     }
     if (fused && options.gemm == GemmBackend::RowAxpy) {
-        return make_error(StatusCode::InvalidParameter, kOp, "the fused convolution backend needs a blocked GEMM (Blocked, PackedBlocked or Avx2Blocked): RowAxpy streams whole rows and has no panel form");
+        return make_error(StatusCode::InvalidParameter, kOp, "the fused convolution backend needs a blocked GEMM (any backend except RowAxpy): RowAxpy streams whole rows and has no panel form");
     }
     if (!fused && (options.panel_bn != 0 || options.panel_bk != 0)) {
         return make_error(StatusCode::InvalidParameter, kOp, "panel sizes need the fused convolution backend");
@@ -156,7 +156,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         const Status ts = validate_tiles(tiles_);
         if (!ts.ok()) return ts;
     }
-    if (gemm_ == GemmBackend::Avx2Blocked) {
+    if (gemm_needs_avx2(gemm_)) {
         if (!avx2_supported()) return make_error(StatusCode::Unsupported, kOp, "the AVX2 GEMM backend needs a CPU and OS with AVX2 and YMM state support");
         if (tiles_.nr != 8 && tiles_.nr != 16) return make_error(StatusCode::InvalidParameter, kOp, "the AVX2 GEMM backend needs tile nr 8 or 16, got %u", tiles_.nr);
     }
@@ -202,6 +202,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
     std::uint64_t packed_floats = 0;     // sum of the packed weight matrices of all Conv nodes (PackedBlocked)
     packed_.clear();
     packed_offset_.assign(m.nodes().size(), ~std::uint64_t{0});
+    packed_base_ = 0;
     packing_ns_ = 0;
     for (const cm::NodeInfo& nd : m.nodes()) {
         static constexpr cm::u32 kArity[8] = {0, 3, 1, 2, 1, 3, 1, 1};  // by OpType: Conv 3, Relu 1, Add 2, MaxPool 1, Gemm 3, ReduceMean 1, Reshape 1
@@ -233,7 +234,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
                      : im2col_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), floats);
             if (!st.ok()) return in_node(st, nd);
             workspace_floats = std::max(workspace_floats, floats);
-            if (gemm_ == GemmBackend::PackedBlocked) {
+            if (gemm_is_packed(gemm_)) {
                 u64 pf = 0, wcount = 0;
                 element_count(shapes_[nd.inputs[1]], wcount);
                 const u64 wcout = shapes_[nd.inputs[1]].dims[0];
@@ -242,6 +243,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
                 }
                 st = gemm_packed_floats(wcout, wcount / wcout, tiles_.bm, pf);
                 if (!st.ok()) return in_node(st, nd);
+                if (gemm_is_packed_avx2(gemm_)) pf = (pf + 15) / 16 * 16;  // every matrix starts on a cache line (pf <= 2^64/4, cannot wrap)
                 if (pf > UINT64_MAX / sizeof(float) - packed_floats) return in_node(make_error(StatusCode::InvalidShape, kOp, "total packed weight size overflows"), nd);
                 packed_offset_[nd.index] = packed_floats;
                 packed_floats += pf;
@@ -269,9 +271,13 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
     }
     if (packed_floats > 0) {
         std::uint64_t bytes = 0;
+        const bool blocks = gemm_is_packed_avx2(gemm_);
+        if (blocks) packed_floats += 15;  // room to align the first matrix; checked below
         const Status ps = detail::checked_float_bytes(packed_floats, bytes);
         if (!ps.ok()) return ps;
         packed_.assign(static_cast<std::size_t>(packed_floats), 0.0f);  // may throw bad_alloc: handled in create()
+        if (blocks) packed_base_ = (64 - reinterpret_cast<std::uintptr_t>(packed_.data()) % 64) % 64 / sizeof(float);
+        const u32 pack_bk = backend_ == ConvBackend::FusedIm2ColGemm ? panel_bk_ : tiles_.bk;  // the reduction block the loop nest will use
         const auto t0 = std::chrono::steady_clock::now();
         for (const cm::NodeInfo& nd : m.nodes()) {
             if (nd.op != cm::OpType::Conv) continue;
@@ -280,7 +286,8 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
             u64 pf = 0;
             Status st = gemm_packed_floats(cout, k, tiles_.bm, pf);
             if (!st.ok()) return in_node(st, nd);
-            st = gemm_pack_weights(w.data, cout, k, tiles_.bm, packed_.data() + packed_offset_[nd.index], pf);
+            float* const dst = packed_.data() + packed_base_ + packed_offset_[nd.index];
+            st = blocks ? gemm_pack_weights_blocks(w.data, cout, k, tiles_.bm, pack_bk, dst, pf) : gemm_pack_weights(w.data, cout, k, tiles_.bm, dst, pf);
             if (!st.ok()) return in_node(st, nd);
         }
         packing_ns_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -344,6 +351,8 @@ Status Executor::run(const TensorView& input, TensorView& output) noexcept {
     return {};
 }
 
+bool Executor::fma_active() const noexcept { return valid() && gemm_wants_fma(gemm_) && fma_supported(); }
+
 Status Executor::enable_profiling(bool on) noexcept {
     if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
     try {
@@ -393,14 +402,14 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
                 fsel.tiles = tiles_;
                 fsel.panel_bn = panel_bn_;
                 fsel.panel_bk = panel_bk_;
-                if (gemm_ == GemmBackend::PackedBlocked) {
+                if (gemm_is_packed(gemm_)) {
                     u64 pf = 0;
                     const u64 cout = in[1].shape.dims[0];
-                    if (!gemm_packed_floats(cout, in[1].count / cout, tiles_.bm, pf).ok() || nd.index >= packed_offset_.size() || packed_offset_[nd.index] > packed_.size() ||
-                        pf > packed_.size() - packed_offset_[nd.index]) {
+                    if (!gemm_packed_floats(cout, in[1].count / cout, tiles_.bm, pf).ok() || nd.index >= packed_offset_.size() || packed_offset_[nd.index] > packed_.size() - packed_base_ ||
+                        pf > packed_.size() - packed_base_ - packed_offset_[nd.index]) {
                         return in_node(make_error(StatusCode::InvalidParameter, kOp, "packed weights are missing for this node"), nd);
                     }
-                    fsel.packed = packed_.data() + packed_offset_[nd.index];
+                    fsel.packed = packed_.data() + packed_base_ + packed_offset_[nd.index];
                     fsel.packed_count = pf;
                 }
                 ConvPhaseTimes phase;
@@ -415,14 +424,14 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
                 sel.backend = gemm_;
                 sel.tiles = tiles_;
                 sel.im2col = im2col_kernel_;
-                if (gemm_ == GemmBackend::PackedBlocked) {
+                if (gemm_is_packed(gemm_)) {
                     u64 pf = 0;
                     const u64 cout = in[1].shape.dims[0];
-                    if (!gemm_packed_floats(cout, in[1].count / cout, tiles_.bm, pf).ok() || nd.index >= packed_offset_.size() || packed_offset_[nd.index] > packed_.size() ||
-                        pf > packed_.size() - packed_offset_[nd.index]) {
+                    if (!gemm_packed_floats(cout, in[1].count / cout, tiles_.bm, pf).ok() || nd.index >= packed_offset_.size() || packed_offset_[nd.index] > packed_.size() - packed_base_ ||
+                        pf > packed_.size() - packed_base_ - packed_offset_[nd.index]) {
                         return in_node(make_error(StatusCode::InvalidParameter, kOp, "packed weights are missing for this node"), nd);
                     }
-                    sel.packed = packed_.data() + packed_offset_[nd.index];
+                    sel.packed = packed_.data() + packed_base_ + packed_offset_[nd.index];
                     sel.packed_count = pf;
                 }
                 ConvPhaseTimes phase;  // plain stack object; only handed to the convolution when profiling

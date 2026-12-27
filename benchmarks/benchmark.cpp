@@ -162,7 +162,8 @@ int main(int argc, char** argv) {
     cr::ExecutorOptions opts;
     opts.conv = cfg.conv_backend == "im2col" ? cr::ConvBackend::Im2Col : cfg.conv_backend == "fused" ? cr::ConvBackend::FusedIm2ColGemm : cr::ConvBackend::Direct;
     if (cfg.panel_set) { opts.panel_bn = cfg.panel_bn; opts.panel_bk = cfg.panel_bk; }
-    opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cfg.gemm_backend == "avx2" ? cr::GemmBackend::Avx2Blocked : cr::GemmBackend::RowAxpy;
+    opts.gemm = cfg.gemm_backend == "blocked" ? cr::GemmBackend::Blocked : cfg.gemm_backend == "packed" ? cr::GemmBackend::PackedBlocked : cfg.gemm_backend == "avx2" ? cr::GemmBackend::Avx2Blocked :
+                cfg.gemm_backend == "avx2fma" ? cr::GemmBackend::Avx2Fma : cfg.gemm_backend == "avx2packed" ? cr::GemmBackend::Avx2Packed : cfg.gemm_backend == "avx2packedfma" ? cr::GemmBackend::Avx2PackedFma : cr::GemmBackend::RowAxpy;
     opts.im2col = cfg.im2col_kernel == "optimised" ? cr::Im2ColKernel::Optimised : cr::Im2ColKernel::Reference;
     opts.maxpool = cfg.maxpool_kernel == "optimised" ? cr::MaxPoolKernel::Optimised : cfg.maxpool_kernel == "avx2" ? cr::MaxPoolKernel::Avx2 : cr::MaxPoolKernel::Reference;
     if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
@@ -391,7 +392,8 @@ int main(int argc, char** argv) {
             j.field("bk", reps[0].panel_bk);
             j.end_object();
         }
-        j.field("weight_packing", opts.gemm == cr::GemmBackend::PackedBlocked);
+        j.field("weight_packing", cr::gemm_is_packed(opts.gemm));
+        j.field("fma_kernel_active", cr::gemm_wants_fma(opts.gemm) && cr::fma_supported());
         j.key("gemm_tiles");
         if (opts.gemm == cr::GemmBackend::RowAxpy) {
             j.null();
@@ -401,7 +403,7 @@ int main(int argc, char** argv) {
             j.field("bn", opts.tiles.bn);
             j.field("bk", opts.tiles.bk);
             j.field("nr", opts.tiles.nr);
-            j.field("kernel", opts.gemm == cr::GemmBackend::Avx2Blocked ? "avx2-intrinsics-register-tile" : opts.tiles.nr == 0 ? "streaming" : "register-tile");
+            j.field("kernel", cr::gemm_needs_avx2(opts.gemm) ? "avx2-intrinsics-register-tile" : opts.tiles.nr == 0 ? "streaming" : "register-tile");
             j.end_object();
         }
         j.field("warmup", cfg.warmup);

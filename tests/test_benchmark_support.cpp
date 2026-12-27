@@ -155,6 +155,12 @@ static void test_config() {
     CHECK(parse({"--conv", "im2col", "--gemm", "avx2", "--maxpool", "avx2"}, c, e) && c.maxpool_kernel == "avx2");
     CHECK(!parse({"--maxpool", "turbo"}, c, e) && !parse({"--maxpool"}, c, e));
     CHECK(!parse({"--conv", "im2col", "--gemm", "fast"}, c, e));
+    // Phase 12: AVX2 GEMM variants
+    for (const char* g : {"avx2fma", "avx2packed", "avx2packedfma"}) {
+        CHECK(parse({"--conv", "fused", "--gemm", g, "--tile", "6,128,512,16"}, c, e) && c.gemm_backend == g && c.tile_bm == 6);
+        CHECK(parse({"--conv", "im2col", "--gemm", g}, c, e) && !parse({"--gemm", g}, c, e));
+    }
+    CHECK(!parse({"--conv", "fused", "--gemm", "fma"}, c, e));
     // Phase 11: fused convolution
     CHECK(parse({"--conv", "fused", "--gemm", "blocked"}, c, e) && c.conv_backend == "fused" && !c.panel_set);
     CHECK(parse({"--conv", "fused", "--gemm", "avx2", "--panel", "64,256"}, c, e) && c.panel_set && c.panel_bn == 64 && c.panel_bk == 256);

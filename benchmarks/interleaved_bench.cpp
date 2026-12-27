@@ -5,6 +5,8 @@
 // far more reliable than the ratio of two separately measured means on a laptop. Not run by CTest.
 //
 //   convrt_interleaved_bench --model resnet18.cvrt --rounds 30 --output report.json
+#include <windows.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "benchmark_support.h"
@@ -31,6 +34,7 @@ struct Backend {
     cr::ExecutorOptions options;
     cr::Executor ex;
     std::vector<double> ms;
+    std::vector<double> conv_ms, panel_ms, gemm_ms;  // per round, summed over the 20 Conv nodes: node time, im2col or panel generation, GEMM (--node-times)
     std::vector<double> pool_ms;  // MaxPool node time of each round (only with --node-times)
     std::string checksum;
     double create_ms = 0;
@@ -40,6 +44,8 @@ struct Backend {
 int main(int argc, char** argv) {
     std::string model_path = "artifacts/model/resnet18.cvrt", out_path;
     int rounds = 30, warmup = 2;
+    std::vector<std::string> configs;
+    std::uint64_t affinity = 0;  // 0 = not pinned
     bool phase8_only = false, phase9 = false, phase10 = false, phase11 = false, sweep11 = false, narrow_sweep = false, node_times = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -47,6 +53,8 @@ int main(int argc, char** argv) {
         else if (a == "--rounds" && i + 1 < argc) rounds = std::atoi(argv[++i]);
         else if (a == "--warmup" && i + 1 < argc) warmup = std::atoi(argv[++i]);
         else if (a == "--output" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--affinity" && i + 1 < argc) affinity = std::strtoull(argv[++i], nullptr, 0);  // logical-processor mask of the measuring thread
+        else if (a == "--config" && i + 1 < argc) configs.push_back(argv[++i]);  // Phase 12: explicit list; the first one is the baseline
         else if (a == "--phase11") phase11 = true;  // Phase 11: AVX2 + reference/optimised im2col against the fused backend (portable and AVX2)
         else if (a == "--phase11-sweep") { phase11 = true; sweep11 = true; }  // Phase 11 panel-size sweep of the fused AVX2 backend
         else if (a == "--phase11-sweep2") { phase11 = true; sweep11 = true; narrow_sweep = true; }  // second, narrower sweep with more rounds
@@ -55,11 +63,12 @@ int main(int argc, char** argv) {
         else if (a == "--phase9") phase9 = true;  // Phase 9: AVX2 and Blocked, each with the reference and the optimised im2col
         else if (a == "--phase8") phase8_only = true;  // only rowaxpy, blocked, packed and the avx2 backends
         else {
-            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10|--phase11|--phase11-sweep] [--node-times] [--output report.json]\n");
+            std::fprintf(stderr, "usage: convrt_interleaved_bench [--model path] [--rounds N] [--warmup N] [--phase8|--phase9|--phase10|--phase11|--phase11-sweep | --config NAME=conv:gemm:BM,BN,BK,NR:PBN,PBK ...] [--node-times] [--affinity MASK] [--output report.json]\n");
             return 2;
         }
     }
     if (rounds < 1 || rounds > 10000 || warmup < 0) return 2;
+    if (affinity && !SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(affinity))) { std::fprintf(stderr, "cannot set the affinity mask\n"); return 1; }
 
     cm::LoadResult loaded = cm::load_model(model_path);
     if (!loaded.ok()) {
@@ -86,6 +95,23 @@ int main(int argc, char** argv) {
         backends.back()->options.panel_bn = bn;  // 0 = the fused default
         backends.back()->options.panel_bk = bk;
     };
+    for (const std::string& c : configs) {  // NAME=im2col|fused:<gemm name>:BM,BN,BK,NR[:PBN,PBK]; im2col uses the optimised im2col kernel
+        const std::size_t eq = c.find('=');
+        char conv[16] = {}, gemm[24] = {};
+        cr::GemmTiles t;
+        unsigned bn = 0, bk = 0;
+        const int got = eq == std::string::npos ? 0 : sscanf_s(c.c_str() + eq + 1, "%15[a-z0-9]:%23[a-z0-9]:%u,%u,%u,%u:%u,%u", conv, 16u, gemm, 24u, &t.bm, &t.bn, &t.bk, &t.nr, &bn, &bk);
+        const bool fused = std::string(conv) == "fused";
+        int g = 0;
+        while (cr::gemm_is_known(static_cast<cr::GemmBackend>(g)) && std::string(gemm) != cr::to_string(static_cast<cr::GemmBackend>(g))) ++g;
+        if ((got != 6 && got != 8) || (!fused && std::string(conv) != "im2col") || !cr::gemm_is_known(static_cast<cr::GemmBackend>(g))) {
+            std::fprintf(stderr, "bad --config '%s'\n", c.c_str());
+            return 2;
+        }
+        const std::string name = c.substr(0, eq);
+        if (fused) add_fused(name.c_str(), static_cast<cr::GemmBackend>(g), t, bn, bk);
+        else add(name.c_str(), static_cast<cr::GemmBackend>(g), t, cr::Im2ColKernel::Optimised);
+    }
     if (phase11 && !sweep11) {  // index 0 is the baseline: the Phase 8 AVX2 backend with the Phase 6 im2col (the 1.00x row)
         if (!cr::avx2_supported()) { std::fprintf(stderr, "--phase11 needs AVX2\n"); return 1; }
         add("phase8 avx2 + reference im2col", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{});
@@ -129,7 +155,7 @@ int main(int argc, char** argv) {
         if (cr::avx2_supported()) add("phase10 ... + avx2 maxpool", cr::GemmBackend::Avx2Blocked, cr::GemmTiles{}, o, cr::MaxPoolKernel::Avx2);
         else std::printf("AVX2 not supported on this machine: the avx2 backends are not measured\n");
     }
-    if (!phase9 && !phase10 && !phase11) {
+    if (!phase9 && !phase10 && !phase11 && configs.empty()) {
     add("phase6 reference (rowaxpy)", cr::GemmBackend::RowAxpy, cr::GemmTiles{});
     add("blocked 3,128,512,16", cr::GemmBackend::Blocked, cr::GemmTiles{});
     add("packed  3,128,512,16", cr::GemmBackend::PackedBlocked, cr::GemmTiles{});
@@ -177,7 +203,19 @@ int main(int argc, char** argv) {
         if (b.checksum.empty()) b.checksum = c;
         else if (b.checksum != c) { std::fprintf(stderr, "checksum changed (%s)\n", b.name.c_str()); return false; }
         if (ms) *ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        if (ms && node_times) b.pool_ms.push_back(static_cast<double>(b.ex.node_nanoseconds()[pool_node]) / 1e6);
+        if (ms && node_times) {
+            b.pool_ms.push_back(static_cast<double>(b.ex.node_nanoseconds()[pool_node]) / 1e6);
+            double conv = 0, panel = 0, gemm = 0;
+            for (const cm::NodeInfo& nd : loaded.model->nodes()) {
+                if (nd.op != cm::OpType::Conv) continue;
+                conv += static_cast<double>(b.ex.node_nanoseconds()[nd.index]) / 1e6;
+                panel += static_cast<double>(b.ex.node_im2col_nanoseconds()[nd.index]) / 1e6;
+                gemm += static_cast<double>(b.ex.node_gemm_nanoseconds()[nd.index]) / 1e6;
+            }
+            b.conv_ms.push_back(conv);
+            b.panel_ms.push_back(panel);
+            b.gemm_ms.push_back(gemm);
+        }
         return true;
     };
     for (int w = 0; w < warmup; ++w)
@@ -194,11 +232,20 @@ int main(int argc, char** argv) {
             b.ms[static_cast<std::size_t>(r)] = ms;
         }
     }
+    const bool any_fma = std::any_of(backends.begin(), backends.end(), [](const auto& b) { return b->ex.fma_active(); });
+    std::string fma_checksum;  // FMA stacks form their own group: identical to each other, not to the others (the size of the difference is tested in test_executor_variants)
+    for (auto& b : backends) {
+        if (!b->ex.fma_active()) continue;
+        if (fma_checksum.empty()) fma_checksum = b->checksum;
+        if (b->checksum != fma_checksum) { std::fprintf(stderr, "FMA outputs differ: %s\n", b->name.c_str()); return 1; }
+    }
+    if (backends[0]->ex.fma_active()) { std::fprintf(stderr, "the baseline must not be an FMA backend\n"); return 1; }
     for (auto& b : backends)
-        if (b->checksum != backends[0]->checksum) { std::fprintf(stderr, "outputs differ: %s\n", b->name.c_str()); return 1; }
+        if (!b->ex.fma_active() && b->checksum != backends[0]->checksum) { std::fprintf(stderr, "outputs differ: %s\n", b->name.c_str()); return 1; }
 
     const convrt::platform::EnvInfo env = convrt::platform::probe_environment();
-    std::printf("paired end-to-end comparison, %d rounds, %d warm-up passes, checksum %s identical for all backends\n", rounds, warmup, backends[0]->checksum.c_str());
+    std::printf("paired end-to-end comparison, %d rounds, %d warm-up passes, checksum %s identical for all %sbackends\n", rounds, warmup, backends[0]->checksum.c_str(), any_fma ? "non-FMA " : "");
+    if (any_fma) std::printf("FMA backends: checksum %s, identical among themselves\n", fma_checksum.c_str());
     std::printf("CPU: %s\n\n", env.cpu_name.c_str());
     std::printf("%-34s %9s %9s %9s %9s %9s | %-22s %s\n", "backend", "mean", "median", "p95", "min", "stddev", "paired speedup median", "[min .. max] over rounds");
     cb::JsonWriter j;
@@ -213,9 +260,11 @@ int main(int argc, char** argv) {
     j.field("compiler", env.compiler);
     j.field("model_sha256", sha);
     j.field("rounds", rounds);
+    j.field("affinity_mask", affinity);
     j.field("warmup_passes", warmup);
     j.field("output_checksum_fnv1a64", backends[0]->checksum);
-    j.field("mode", sweep11 ? "phase11_sweep" : phase11 ? "phase11" : phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
+    if (any_fma) j.field("fma_output_checksum_fnv1a64", fma_checksum);
+    j.field("mode", !configs.empty() ? "phase12_configs" : sweep11 ? "phase11_sweep" : phase11 ? "phase11" : phase10 ? "phase10" : phase9 ? "phase9" : (phase8_only ? "phase8" : "phase7"));
     j.field("node_times_enabled", node_times);
     j.field("second_baseline", backends[alt]->name);
     j.field("note", "each round runs every backend once in rotating order; speedup = median over rounds of reference_ms/backend_ms for the same round");
@@ -242,7 +291,9 @@ int main(int argc, char** argv) {
         j.field("tile_bn", b->options.tiles.bn);
         j.field("tile_bk", b->options.tiles.bk);
         j.field("tile_nr", b->options.tiles.nr);
+        j.field("fma_active", b->ex.fma_active());
         j.field("executor_create_ms", b->create_ms);
+        j.field("packing_ms", static_cast<double>(b->ex.packing_nanoseconds()) / 1e6);
         j.field("packed_weight_bytes", b->ex.packed_weight_bytes());
         j.field("workspace_bytes", b->ex.workspace_bytes());
         j.field("mean_ms", s.mean);
@@ -279,6 +330,13 @@ int main(int argc, char** argv) {
             j.begin_array();
             for (double v : b->pool_ms) j.value(v);
             j.end_array();
+            const std::pair<const char*, const std::vector<double>*> parts[] = {{"conv_total_samples_ms", &b->conv_ms}, {"conv_panel_samples_ms", &b->panel_ms}, {"conv_gemm_samples_ms", &b->gemm_ms}};
+            for (const auto& part : parts) {
+                j.key(part.first);
+                j.begin_array();
+                for (double v : *part.second) j.value(v);
+                j.end_array();
+            }
         }
         j.key("samples_ms");
         j.begin_array();

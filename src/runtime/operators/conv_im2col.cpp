@@ -237,15 +237,15 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
     const u64 cout = w.shape.dims[0];
 
     // Everything that can be rejected is rejected before the first write to y.
-    const bool packed = gemm.backend == GemmBackend::PackedBlocked;
-    if (gemm.backend != GemmBackend::RowAxpy && !packed && gemm.backend != GemmBackend::Blocked && gemm.backend != GemmBackend::Avx2Blocked) {
+    const bool packed = gemm_is_packed(gemm.backend);
+    if (!gemm_is_known(gemm.backend)) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown GEMM backend");
     }
     if (gemm.backend != GemmBackend::RowAxpy) {
         st = validate_tiles(gemm.tiles);
         if (!st.ok()) return st;
     }
-    if (gemm.backend == GemmBackend::Avx2Blocked) {  // refuse before the first write if the explicit AVX2 kernel cannot run
+    if (gemm_needs_avx2(gemm.backend)) {  // refuse before the first write if the explicit AVX2 kernel cannot run
         if (!avx2_supported()) return make_error(StatusCode::Unsupported, kOp, "the AVX2 GEMM needs a CPU and OS with AVX2 and YMM state support");
         if (gemm.tiles.nr != 8 && gemm.tiles.nr != 16) return make_error(StatusCode::InvalidParameter, kOp, "the AVX2 GEMM needs tile nr 8 or 16, got %u", gemm.tiles.nr);
     }
@@ -277,6 +277,9 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
         switch (gemm.backend) {
             case GemmBackend::Blocked: st = gemm_bias_blocked(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             case GemmBackend::Avx2Blocked: st = gemm_bias_avx2(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
+            case GemmBackend::Avx2Fma: st = gemm_bias_avx2_variant(gemm.backend, w.data, w.count, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
+            case GemmBackend::Avx2Packed:
+            case GemmBackend::Avx2PackedFma: st = gemm_bias_avx2_variant(gemm.backend, gemm.packed, gemm.packed_count, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             case GemmBackend::PackedBlocked: st = gemm_bias_packed(gemm.packed, gemm.packed_count, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             default: st = gemm_bias_rowmajor(w.data, cout, K, workspace, P, bias.data, yn); break;
         }

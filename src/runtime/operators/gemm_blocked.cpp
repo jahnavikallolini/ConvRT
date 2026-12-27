@@ -11,6 +11,9 @@ const char* to_string(GemmBackend b) noexcept {
         case GemmBackend::Blocked: return "blocked";
         case GemmBackend::PackedBlocked: return "packed";
         case GemmBackend::Avx2Blocked: return "avx2";
+        case GemmBackend::Avx2Fma: return "avx2fma";
+        case GemmBackend::Avx2Packed: return "avx2packed";
+        case GemmBackend::Avx2PackedFma: return "avx2packedfma";
     }
     return "unknown";
 }
@@ -181,6 +184,30 @@ Status gemm_pack_weights(const float* b, u64 m, u64 k, u32 bm, float* out, u64 o
                 const u64 row = q * bm + i;
                 panel[kk * bm + i] = row < m ? b[row * k + kk] : 0.0f;
             }
+        }
+    }
+    return {};
+}
+
+Status gemm_pack_weights_blocks(const float* b, u64 m, u64 k, u32 bm, u32 bk, float* out, u64 out_count) noexcept {
+    if (bk < 1 || bk > kMaxGemmTile) return make_error(StatusCode::InvalidParameter, kOp, "tile bk=%u is outside [1, %u]", bk, kMaxGemmTile);
+    u64 need = 0;
+    Status st = gemm_packed_floats(m, k, bm, need);
+    if (!st.ok()) return st;
+    if (b == nullptr || out == nullptr) return make_error(StatusCode::NullPointer, kOp, "null pointer");
+    if (out_count != need) {
+        return make_error(StatusCode::InvalidShape, kOp, "packed buffer holds %llu floats but %llu are needed", static_cast<unsigned long long>(out_count), static_cast<unsigned long long>(need));
+    }
+    if (ranges_overlap(out, out_count, b, m * k)) return make_error(StatusCode::Aliasing, kOp, "the packed buffer overlaps the weights");
+    for (u64 k0 = 0; k0 < k; k0 += bk) {
+        const u64 kn = std::min<u64>(bk, k - k0);
+        for (u64 r0 = 0; r0 < m; r0 += bm) {
+            for (u64 i = 0; i < bm; ++i) {
+                const u64 row = r0 + i;
+                if (row < m) for (u64 kk = 0; kk < kn; ++kk) out[kk * bm + i] = b[row * k + k0 + kk];
+                else for (u64 kk = 0; kk < kn; ++kk) out[kk * bm + i] = 0.0f;
+            }
+            out += bm * kn;
         }
     }
     return {};
