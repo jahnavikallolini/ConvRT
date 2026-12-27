@@ -1,5 +1,7 @@
 #include "benchmark_support.h"
 
+#include <cstdlib>
+#include <cerrno>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -92,7 +94,8 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
             continue;
         }
         const bool known = a == "--model" || a == "--warmup" || a == "--iterations" || a == "--repetitions" || a == "--profile-iterations" ||
-                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool" || a == "--panel" || a == "--memory";
+                           a == "--seed" || a == "--output" || a == "--conv" || a == "--gemm" || a == "--tile" || a == "--im2col" || a == "--maxpool" || a == "--panel" || a == "--memory" ||
+                           a == "--threads" || a == "--affinity" || a == "--schedule";
         if (!known) {
             error = "unknown option '" + a + "'";
             return false;
@@ -148,6 +151,39 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
                 return false;
             }
             c.memory = v;
+            continue;
+        }
+        if (a == "--threads") {
+            std::uint64_t t = 0;
+            if (!parse_u64(v, 64, t) || t == 0) {
+                error = "invalid value '" + v + "' for --threads (expected 1 to 64)";
+                return false;
+            }
+            c.threads = static_cast<std::uint32_t>(t);
+            continue;
+        }
+        if (a == "--affinity") {
+            c.affinity_mask = 0;
+            bool good = v == "default" || v == "pcores" || v == "ecores" || v == "mixed";
+            if (v.rfind("mask:", 0) == 0 && v.size() > 5 && v[5] >= '0' && v[5] <= '9') {
+                char* end = nullptr;
+                errno = 0;
+                c.affinity_mask = std::strtoull(v.c_str() + 5, &end, 0);
+                good = *end == 0 && errno == 0 && c.affinity_mask != 0;
+            }
+            if (!good) {
+                error = "invalid value '" + v + "' for --affinity (expected default, pcores, ecores, mixed or mask:N with a non-zero processor mask)";
+                return false;
+            }
+            c.affinity = v;
+            continue;
+        }
+        if (a == "--schedule") {
+            if (v != "static" && v != "roundrobin" && v != "dynamic") {
+                error = "invalid value '" + v + "' for --schedule (expected static, roundrobin or dynamic)";
+                return false;
+            }
+            c.schedule = v;
             continue;
         }
         if (a == "--panel") {  // BN,BK of the fused convolution's panel
@@ -212,6 +248,10 @@ bool parse_args(int argc, const char* const* argv, Config& out, std::string& err
         error = "--conv fused requires --gemm blocked, packed or avx2 (rowaxpy has no panel form)";
         return false;
     }
+    if (c.threads > 1 && c.conv_backend == "direct") {
+        error = "--threads " + std::to_string(c.threads) + " requires --conv im2col or --conv fused";
+        return false;
+    }
     if (c.panel_set && c.conv_backend != "fused") {
         error = "--panel requires --conv fused";
         return false;
@@ -248,6 +288,9 @@ std::string usage() {
            "  --im2col <reference|optimised>  routine that builds the im2col matrix (default reference; needs --conv im2col)\n"
            "  --maxpool <reference|optimised|avx2>  MaxPool kernel (default reference = the original; avx2 needs AVX2 hardware; any --conv)\n"
            "  --memory <separate|planned>  intermediate tensors: one buffer each (default) or one arena with reuse (any --conv)\n"
+           "  --threads <N>             threads per inference, 1 to 64 (default 1; more than one needs --conv im2col or fused)\n"
+           "  --affinity <default|pcores|ecores|mixed|mask:N>  pin the threads to cores of the detected topology (default: not pinned)\n"
+           "  --schedule <static|roundrobin|dynamic>  how GEMM tiles are distributed over the threads (default static)\n"
            "  --print-memory-plan       print offsets and lifetimes of the arena (needs --memory planned)\n"
            "  --output <path>           write the JSON report here\n"
            "  --help\n";

@@ -24,4 +24,14 @@ Status gemm_bias_avx2_variant(GemmBackend backend, const float* weights, u64 wei
 void avx2_accumulate_block(GemmBackend backend, bool use_fma, const float* weights, u64 k, u64 k0, u64 kn, u64 m, const float* a, u64 lda, u64 np, float* y, u64 ldy,
                            const GemmTiles& tiles) noexcept;
 
+// Phase 14: the same for the output rows [r0, r1) only, r0 a multiple of tiles.bm. `m` is still the row count of the whole matrix (the packed layout depends on
+// it) and `y` still points at row 0. Different row ranges write disjoint memory, so they may run on different threads. avx2_accumulate_block is [0, m).
+void avx2_accumulate_rows(GemmBackend backend, bool use_fma, const float* weights, u64 k, u64 k0, u64 kn, u64 m, u64 r0, u64 r1, const float* a, u64 lda, u64 np, float* y,
+                          u64 ldy, const GemmTiles& tiles) noexcept;
+
+// Phase 14: rows [r0, r1) of gemm_bias_avx2_variant for the packed backends (whose sub-matrices are not contiguous). UNVALIDATED: gemm_bias_parallel() has checked
+// the whole call. All pointers are those of the whole matrices.
+void gemm_bias_avx2_packed_rows(GemmBackend backend, const float* packed, u64 m, u64 r0, u64 r1, u64 k, const float* a, u64 p, const float* bias, float* y,
+                                const GemmTiles& tiles) noexcept;
+
 }  // namespace convrt::runtime

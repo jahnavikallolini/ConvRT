@@ -10,6 +10,7 @@
 // output slice of batch element n: no remapping is needed.
 #include "runtime/operators/gemm_blocked.h"
 #include "runtime/operators/operators.h"
+#include "runtime/operators/parallel.h"
 
 namespace convrt::runtime {
 
@@ -64,6 +65,7 @@ struct GemmSelection {
     u64 packed_count = 0;
     ConvPhaseTimes* times = nullptr;    // profiling only; null = no clock reads at all
     Im2ColKernel im2col = Im2ColKernel::Reference;
+    ParallelContext parallel;           // Phase 14: with a pool, the GEMM is computed by gemm_bias_parallel(); im2col stays on the calling thread. Same bits
 };
 Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& bias, const model::ConvAttrs& attrs,
                    const MutableTensorView& y, float* workspace, u64 workspace_count, const GemmSelection& gemm) noexcept;

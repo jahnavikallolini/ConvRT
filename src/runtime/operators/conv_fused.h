@@ -12,6 +12,13 @@
 // Every Y[m][p] is therefore accumulated as ((0 + b0*a0) + b1*a1) + ... in ascending k and the bias is added last, exactly as in gemm_bias_blocked
 // and gemm_bias_avx2, for any BN, BK, bm and nr: the results are bit-identical to them (and to Direct) for finite weights and inputs.
 //
+// With a thread pool (Phase 14, FusedSelection::parallel) every output element is still computed by one worker with that same sequence of operations, so the
+// bits do not change. One of two partitionings is used per convolution (fused_uses_spatial_partition):
+//   spatial  each worker owns a set of output positions and runs the nest above on them with a private panel. No synchronisation inside the convolution, every
+//            panel is built once, by the worker that uses it.
+//   shared   for convolutions with too few output positions to share out evenly: all workers build one shared panel together (disjoint panel rows), then each
+//            computes its own output channels from it; a barrier separates the two phases of every panel.
+//
 // Panel layout. Ap is row-major with leading dimension np: Ap[kk*np + j] = A[k0+kk][p0+j]; A[k][p] is defined in conv_im2col.h. Its size is
 // kn*np <= min(BK,K) * min(BN,P) floats; the workspace of a convolution is that product, and a network needs the maximum over its convolutions.
 #include "runtime/operators/conv_im2col.h"
@@ -30,10 +37,18 @@ struct FusedSelection {
                                                  // Avx2Packed, Avx2PackedFma: gemm_pack_weights_blocks() with tiles.bm and panel_bk
     u64 packed_count = 0;
     ConvPhaseTimes* times = nullptr;             // profiling only: im2col_ns = panel generation, gemm_ns = zeroing + panel GEMM + bias
+                                                 // (with several workers: the calling thread's own share of both, without its waiting time)
+    ParallelContext parallel;                    // Phase 14: a pool makes the workspace requirement fused_parallel_workspace_floats(..., pool->workers())
 };
 
 // Floats of panel workspace conv_fused needs for this convolution: min(panel_bk, K) * min(panel_bn, P). Validates the shapes like conv_output_shape.
 Status fused_workspace_floats(const Shape& x, const Shape& w, const model::ConvAttrs& a, u32 panel_bn, u32 panel_bk, u64& floats) noexcept;
+
+// The same for a pool of `workers` threads: one private panel each, padded so that no two of them share a cache line. Equal to the above for one worker.
+Status fused_parallel_workspace_floats(const Shape& x, const Shape& w, const model::ConvAttrs& a, u32 panel_bn, u32 panel_bk, u32 workers, u64& floats) noexcept;
+// Whether a convolution with P output positions is partitioned by position (true) or by channel with a shared panel (false): by position whenever an even split
+// into runs of 16 positions (one register tile) keeps the average worker at least 80 % as loaded as the most loaded one.
+bool fused_uses_spatial_partition(u64 P, u32 workers) noexcept;
 
 // Writes A[k0 : k0+kn, p0 : p0+np) of batch element n into out[0 .. kn*np) as the dense row-major panel described above. out_count must equal kn*np,
 // the ranges must lie inside [0,K) x [0,P), out must not overlap x. No allocation; on failure nothing is written. Bit-identical to the corresponding

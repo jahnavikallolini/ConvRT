@@ -119,6 +119,168 @@ Status fused_workspace_floats(const Shape& x, const Shape& w, const ConvAttrs& a
     return panel_floats(std::min<u64>(panel_bk, g.K), std::min<u64>(panel_bn, g.P), floats);
 }
 
+namespace {
+constexpr u64 kSpatialUnit = 16;  // output positions are dealt out in runs of this length: one 16-wide register tile, one cache line of Y when the rows are aligned
+
+// Distance between two workers' panels: the panel rounded up to a cache line, plus one line because the workspace itself need not be aligned.
+u64 panel_stride(u64 panel) noexcept { return (panel + 15) / 16 * 16 + 16; }
+
+Status workspace_need(u64 panel, u32 workers, u64& floats) noexcept {
+    floats = panel;
+    if (workers <= 1) return {};
+    if (workers > kMaxWorkers || panel_stride(panel) > UINT64_MAX / sizeof(float) / workers) return make_error(StatusCode::InvalidShape, kOp, "the panels of %u workers are too large", workers);
+    floats = panel_stride(panel) * workers;
+    return {};
+}
+}  // namespace
+
+Status fused_parallel_workspace_floats(const Shape& x, const Shape& w, const ConvAttrs& a, u32 panel_bn, u32 panel_bk, u32 workers, u64& floats) noexcept {
+    u64 panel = 0;
+    const Status st = fused_workspace_floats(x, w, a, panel_bn, panel_bk, panel);
+    if (!st.ok()) return st;
+    return workspace_need(panel, workers, floats);
+}
+
+bool fused_uses_spatial_partition(u64 P, u32 workers) noexcept {
+    const u64 units = (P + kSpatialUnit - 1) / kSpatialUnit, largest = (units + workers - 1) / workers * kSpatialUnit;
+    return P * 5 >= largest * workers * 4;
+}
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+// One batch element of one validated convolution.
+struct Fused {
+    Geo g;
+    GemmBackend backend;
+    bool avx, use_fma, packed;
+    const float* weights;
+    const float* bias;
+    const float* x;
+    float* y;
+    u64 cout, bn, bk;
+    GemmTiles tiles;
+
+    void zero(u64 p0, u64 np, u64 r0, u64 r1) const noexcept {
+        for (u64 i = r0; i < r1; ++i) std::fill(y + i * g.P + p0, y + i * g.P + p0 + np, 0.0f);
+    }
+    void add_bias(u64 p0, u64 np, u64 r0, u64 r1) const noexcept {
+        for (u64 i = r0; i < r1; ++i) {
+            float* yr = y + i * g.P + p0;
+            const float bi = bias[i];
+            for (u64 j = 0; j < np; ++j) yr[j] += bi;
+        }
+    }
+    // Y[r0:r1, p0:p0+np) += B[r0:r1, k0:k0+kn) * panel; r0 is a multiple of tiles.bm
+    void accumulate(const float* panel, u64 k0, u64 kn, u64 p0, u64 np, u64 r0, u64 r1) const noexcept {
+        if (avx) avx2_accumulate_rows(backend, use_fma, weights, g.K, k0, kn, cout, r0, r1, panel, np, np, y + p0, g.P, tiles);
+        else gemm_panel_accumulate(weights + r0 * g.K, packed, g.K, k0, r1 - r0, panel, kn, np, y + r0 * g.P + p0, g.P, tiles);
+    }
+};
+
+// With profiling, one running timestamp: each phase is charged the time since the previous read, so the phases are measured (not derived by subtraction) and
+// add up to the elapsed time of the loop. Without profiling no clock is read.
+struct PhaseClock {
+    ConvPhaseTimes* times;
+    Clock::time_point prev;
+    explicit PhaseClock(ConvPhaseTimes* t) noexcept : times(t) { if (times != nullptr) prev = Clock::now(); }
+    u64 lap() noexcept {
+        const Clock::time_point now = Clock::now();
+        const u64 ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - prev).count());
+        prev = now;
+        return ns;
+    }
+    void panel() noexcept { if (times != nullptr) times->im2col_ns += lap(); }
+    void gemm() noexcept { if (times != nullptr) times->gemm_ns += lap(); }
+};
+
+// The whole nest for the output positions [begin, end): the single-threaded convolution is the range [0, P).
+void run_positions(const Fused& f, u64 begin, u64 end, float* panel, ConvPhaseTimes* times) noexcept {
+    PhaseClock clock(times);
+    for (u64 p0 = begin; p0 < end; p0 += f.bn) {
+        const u64 np = std::min(f.bn, end - p0);
+        f.zero(p0, np, 0, f.cout);
+        clock.gemm();
+        for (u64 k0 = 0; k0 < f.g.K; k0 += f.bk) {
+            const u64 kn = std::min(f.bk, f.g.K - k0);
+            panel_raw(f.x, f.g, k0, kn, p0, np, panel);
+            clock.panel();
+            f.accumulate(panel, k0, kn, p0, np, 0, f.cout);
+            clock.gemm();
+        }
+        f.add_bias(p0, np, 0, f.cout);
+        clock.gemm();
+    }
+}
+
+struct SpatialJob {
+    const Fused* f;
+    float* workspace;
+    u64 stride, units, chunk;
+    u32 workers;
+    Schedule schedule;
+    ConvPhaseTimes* times;
+    std::atomic<u64> next{0};
+
+    static void work(void* ctx, u32 w) noexcept {
+        SpatialJob& j = *static_cast<SpatialJob*>(ctx);
+        for_each_part(j.schedule, w, j.workers, j.units, j.chunk, j.next, [&](u64 u0, u64 u1) {
+            run_positions(*j.f, u0 * kSpatialUnit, std::min(j.f->g.P, u1 * kSpatialUnit), j.workspace + w * j.stride, w == 0 ? j.times : nullptr);
+        });
+    }
+};
+
+struct SharedPanelJob {
+    const Fused* f;
+    float* panel;
+    u64 groups, group_chunk;
+    ThreadPool* pool;
+    Schedule schedule;
+    ConvPhaseTimes* times;
+    PhaseBarrier barrier;
+    std::atomic<u64> next{0};
+
+    SharedPanelJob(const Fused& fused, float* workspace, ThreadPool* p, Schedule s, ConvPhaseTimes* t) noexcept
+        : f(&fused), panel(workspace), groups((fused.cout + fused.tiles.bm - 1) / fused.tiles.bm), group_chunk(chunk_length(groups, p->workers(), 4)), pool(p), schedule(s), times(t), barrier(p->workers()) {}
+
+    void sync(u32 w, PhaseClock& clock) noexcept {
+        const auto reset = [this]() noexcept { next.store(0, std::memory_order_relaxed); };
+        if (!pool->stats_enabled()) {
+            barrier.arrive(reset);
+        } else {
+            const Clock::time_point t0 = Clock::now();
+            barrier.arrive(reset);
+            pool->add_barrier_ns(w, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count()));
+        }
+        if (clock.times != nullptr) clock.lap();  // waiting is charged to neither phase
+    }
+
+    static void work(void* ctx, u32 w) noexcept {
+        SharedPanelJob& j = *static_cast<SharedPanelJob*>(ctx);
+        const Fused& f = *j.f;
+        const u32 workers = j.pool->workers();
+        PhaseClock clock(w == 0 ? j.times : nullptr);
+        for (u64 p0 = 0; p0 < f.g.P; p0 += f.bn) {
+            const u64 np = std::min(f.bn, f.g.P - p0);
+            for (u64 k0 = 0; k0 < f.g.K; k0 += f.bk) {
+                const u64 kn = std::min(f.bk, f.g.K - k0);
+                for_each_part(j.schedule, w, workers, kn, chunk_length(kn, workers, 4), j.next, [&](u64 a, u64 b) { panel_raw(f.x, f.g, k0 + a, b - a, p0, np, j.panel + a * np); });
+                clock.panel();
+                j.sync(w, clock);  // the panel is complete
+                for_each_part(j.schedule, w, workers, j.groups, j.group_chunk, j.next, [&](u64 g0, u64 g1) {
+                    const u64 r0 = g0 * f.tiles.bm, r1 = std::min(f.cout, g1 * f.tiles.bm);
+                    if (k0 == 0) f.zero(p0, np, r0, r1);
+                    f.accumulate(j.panel, k0, kn, p0, np, r0, r1);
+                    if (k0 + kn == f.g.K) f.add_bias(p0, np, r0, r1);
+                });
+                clock.gemm();
+                j.sync(w, clock);  // nobody reads the panel any more
+            }
+        }
+    }
+};
+}  // namespace
+
 Status im2col_panel(const TensorView& x, const ConvAttrs& a, u32 n, u64 k0, u64 kn, u64 p0, u64 np, float* out, u64 out_count) noexcept {
     Status st = validate_view(x, kOp, "input");
     if (!st.ok()) return st;
@@ -167,6 +329,11 @@ Status conv_fused(const TensorView& x, const TensorView& w, const TensorView& bi
     u64 need = 0;
     st = panel_floats(bk, bn, need);
     if (!st.ok()) return st;
+    const u64 panel = need;
+    const ParallelContext& par = sel.parallel;
+    if (!schedule_is_known(par.schedule)) return make_error(StatusCode::InvalidParameter, kOp, "unknown schedule");
+    st = workspace_need(panel, par.workers(), need);
+    if (!st.ok()) return st;
     if (workspace == nullptr) return make_error(StatusCode::NullPointer, kOp, "workspace is null");
     if (workspace_count < need) {
         return make_error(StatusCode::InvalidParameter, kOp, "workspace holds %llu floats but %llu are needed", static_cast<unsigned long long>(workspace_count), static_cast<unsigned long long>(need));
@@ -188,43 +355,42 @@ Status conv_fused(const TensorView& x, const TensorView& w, const TensorView& bi
         }
     }
 
-    using Clock = std::chrono::steady_clock;
-    ConvPhaseTimes* const times = sel.times;
-    if (times != nullptr) *times = ConvPhaseTimes{};
-    const bool avx = gemm_needs_avx2(sel.backend), use_fma = gemm_wants_fma(sel.backend) && fma_supported();
-    const float* const wdata = packed ? sel.packed : w.data;
+    if (sel.times != nullptr) *sel.times = ConvPhaseTimes{};
+    Fused f;
+    f.g = g;
+    f.backend = sel.backend;
+    f.avx = gemm_needs_avx2(sel.backend);
+    f.use_fma = gemm_wants_fma(sel.backend) && fma_supported();
+    f.packed = packed;
+    f.weights = packed ? sel.packed : w.data;
+    f.bias = bias.data;
+    f.cout = cout;
+    f.bn = bn;
+    f.bk = bk;
+    f.tiles = sel.tiles;
+    const bool parallel = par.use_for(cout, K, P), spatial = fused_uses_spatial_partition(P, par.workers());
     const i64 in_plane = static_cast<i64>(x.shape.dims[1]) * g.H * g.W;
     for (u32 n = 0; n < x.shape.dims[0]; ++n) {
-        const float* xn = x.data + static_cast<i64>(n) * in_plane;
-        float* yn = y.data + u64{n} * cout * P;
-        // With profiling, one running timestamp: each phase is charged the time since the previous read, so the phases are measured (not derived
-        // by subtraction) and add up to the elapsed time of the loop. Without profiling no clock is read.
-        Clock::time_point prev;
-        auto charge = [&](u64& slot) {
-            const Clock::time_point now = Clock::now();
-            slot += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - prev).count());
-            prev = now;
-        };
-        if (times != nullptr) prev = Clock::now();
-        for (u64 p0 = 0; p0 < P; p0 += bn) {
-            const u64 np = std::min(bn, P - p0);
-            for (u64 i = 0; i < cout; ++i) std::fill(yn + i * P + p0, yn + i * P + p0 + np, 0.0f);
-            if (times != nullptr) charge(times->gemm_ns);
-            for (u64 k0 = 0; k0 < K; k0 += bk) {
-                const u64 kn = std::min(bk, K - k0);
-                panel_raw(xn, g, k0, kn, p0, np, workspace);
-                if (times != nullptr) charge(times->im2col_ns);
-                if (avx) avx2_accumulate_block(sel.backend, use_fma, wdata, K, k0, kn, cout, workspace, np, np, yn + p0, P, sel.tiles);
-                else gemm_panel_accumulate(wdata, packed, K, k0, cout, workspace, kn, np, yn + p0, P, sel.tiles);
-                if (times != nullptr) charge(times->gemm_ns);
-            }
-            for (u64 i = 0; i < cout; ++i) {
-                float* yr = yn + i * P + p0;
-                const float bi = bias.data[i];
-                for (u64 j = 0; j < np; ++j) yr[j] += bi;
-            }
-            if (times != nullptr) charge(times->gemm_ns);
+        f.x = x.data + static_cast<i64>(n) * in_plane;
+        f.y = y.data + u64{n} * cout * P;
+        if (!parallel) {
+            run_positions(f, 0, P, workspace, sel.times);
+        } else if (spatial) {
+            SpatialJob job;
+            job.f = &f;
+            job.workspace = workspace;
+            job.stride = panel_stride(panel);
+            job.units = (P + kSpatialUnit - 1) / kSpatialUnit;
+            job.workers = par.workers();
+            job.chunk = std::min(chunk_length(job.units, job.workers, 8), std::max<u64>(1, bn / kSpatialUnit));
+            job.schedule = par.schedule;
+            job.times = sel.times;
+            st = par.pool->run(&SpatialJob::work, &job);
+        } else {
+            SharedPanelJob job(f, workspace, par.pool, par.schedule, sel.times);
+            st = par.pool->run(&SharedPanelJob::work, &job);
         }
+        if (!st.ok()) return st;
     }
     return {};
 }

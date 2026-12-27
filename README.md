@@ -247,3 +247,10 @@ Fastest configuration: `--conv fused --gemm avx2fma --tile 6,128,512,16`. See [d
 Intermediate storage drops from **22,986,656 to 6,422,528 bytes (-72.1 %)**. All 49 node outputs stay bit-identical for each of the 14 convolution/GEMM combinations, on 3 seeds and 10 real images. Inference time does not change measurably;
 `Executor::create()` is about 4 ms faster. The peak working set of the process is unchanged, because it is reached while loading the model.
 The planner is a deterministic greedy heuristic; `--print-memory-plan` shows its offsets and lifetimes. See [docs/PHASE13.md](docs/PHASE13.md).
+
+## Phase 14 - multithreading and hybrid CPUs
+
+`--threads N`, `--affinity default|pcores|ecores|mixed|mask:N` and `--schedule static|roundrobin|dynamic` (`ExecutorOptions::threads`, `affinity`, `schedule`) run the convolutions of `--conv im2col` and `--conv fused` on a persistent thread
+pool owned by the executor. The default is still one thread. Results are bit-identical to one thread. Core types are detected at run time (`convrt_env_probe --topology`).
+On an i7-1255U (2 P-cores, 8 E-cores) the fused FMA stack goes from 46.9 to **18.3 ms with 10 threads (2.51x)**, or 1.72x with just the two P-cores. Efficiency at 10 threads is only 0.25. Across core types only the dynamic schedule works well:
+with equal shares, 4 mixed threads are slower than 2. See [docs/PHASE14.md](docs/PHASE14.md) for the scaling analysis and limitations.

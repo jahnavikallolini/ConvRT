@@ -25,7 +25,7 @@ endif()
 enable_testing()
 
 # NOTE: no /arch:AVX2 here on purpose; added per-target when kernels arrive.
-add_library(convrt_platform STATIC src/platform/env_probe.cpp)
+add_library(convrt_platform STATIC src/platform/env_probe.cpp src/platform/cpu_topology.cpp)
 target_include_directories(convrt_platform PUBLIC src)
 target_compile_options(convrt_platform PRIVATE /W4)
 target_compile_definitions(convrt_platform PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -69,10 +69,12 @@ add_library(convrt_runtime STATIC
     src/runtime/model_bridge.cpp
     src/runtime/executor.cpp
     src/runtime/memory_planner.cpp
+    src/runtime/thread_pool.cpp
     src/runtime/operators/conv.cpp
     src/runtime/operators/conv_im2col.cpp
     src/runtime/operators/conv_fused.cpp
     src/runtime/operators/gemm_blocked.cpp
+    src/runtime/operators/gemm_parallel.cpp
     src/runtime/operators/gemm_avx2_dispatch.cpp
     src/runtime/operators/gemm_avx2.cpp
     src/runtime/operators/gemm_avx2_packed.cpp
@@ -214,3 +216,27 @@ foreach(part direct scalar im2col fused kernels lifecycle)
         ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
         ${CMAKE_SOURCE_DIR}/artifacts/real_images ${part})
 endforeach()
+
+# Phase 14 measurement tool (never run by CTest)
+add_executable(convrt_parallel_bench benchmarks/parallel_bench.cpp)
+target_link_libraries(convrt_parallel_bench PRIVATE convrt_bench_support convrt_runtime convrt_platform)
+target_compile_options(convrt_parallel_bench PRIVATE /W4)
+target_compile_definitions(convrt_parallel_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
+# Phase 14: topology, thread pool and partitioning; multithreaded GEMM and convolutions; the whole network with several threads
+foreach(name thread_pool gemm_parallel executor_threads)
+    add_executable(test_${name} tests/test_${name}.cpp)
+    target_link_libraries(test_${name} PRIVATE convrt_runtime)
+    target_compile_options(test_${name} PRIVATE /W4)
+    target_compile_definitions(test_${name} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endforeach()
+add_test(NAME thread_pool COMMAND test_thread_pool)
+add_test(NAME gemm_parallel COMMAND test_gemm_parallel)
+foreach(part scalar im2col fused schedules lifecycle)
+    add_test(NAME executor_threads_${part} COMMAND test_executor_threads
+        ${CMAKE_SOURCE_DIR}/artifacts/model/resnet18.cvrt ${CMAKE_SOURCE_DIR}/artifacts/reference
+        ${CMAKE_SOURCE_DIR}/artifacts/real_images ${part})
+endforeach()
+# These tests start more threads than one CTest slot stands for
+set_tests_properties(thread_pool gemm_parallel executor_threads_scalar executor_threads_im2col executor_threads_fused executor_threads_schedules executor_threads_lifecycle
+    PROPERTIES PROCESSORS 2)

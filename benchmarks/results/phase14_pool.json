@@ -1,0 +1,345 @@
+{
+ "schema": "convrt-phase14-threads-1",
+ "experiment": "pool",
+ "processes": 6,
+ "rounds_per_process": 10,
+ "cpu": "12th Gen Intel(R) Core(TM) i7-1255U",
+ "topology": "Logical processors: 12 on 10 physical cores, 1 processor group(s), 1 NUMA node(s)\nEfficiency classes: 2 (hybrid; the highest class is used as performance cores)\n  class 1: 2 cores, 4 logical processors\n  class 0: 8 cores, 8 logical processors\ngroup  cpu  core  smt  class  numa  allowed\n    0    0     0    0      1     0  yes\n    0    1     0    1      1     0  yes\n    0    2     1    0      1     0  yes\n    0    3     1    1      1     0  yes\n    0    4     2    0      0     0  yes\n    0    5     3    0      0     0  yes\n    0    6     4    0      0     0  yes\n    0    7     5    0      0     0  yes\n    0    8     6    0      0     0  yes\n    0    9     7    0      0     0  yes\n    0   10     8    0      0     0  yes\n    0   11     9    0      0     0  yes\n",
+ "windows_power_mode_on_ac": "best power efficiency",
+ "method": "configurations interleaved in every process; value of a process = median of its rounds; statistics and bootstrap 95% CI over processes; ratios paired within a process",
+ "machine_state_before_each_process": [
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 2.8,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 1.8,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 2.2,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 35.1,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 19.2,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 1.1,
+   "on_ac_power_after": true
+  }
+ ],
+ "pools": [
+  {
+   "workers": 1,
+   "create_us": {
+    "median": 4.3,
+    "mean": 4.2333,
+    "min": 3.8,
+    "max": 4.7,
+    "ci95_of_median": [
+     3.85,
+     4.55
+    ]
+   },
+   "destroy_us": {
+    "median": 7.275,
+    "mean": 7.3167,
+    "min": 6.9,
+    "max": 7.75,
+    "ci95_of_median": [
+     7.0,
+     7.675
+    ]
+   },
+   "job_hot_us": {
+    "median": 0.0311,
+    "mean": 0.0312,
+    "min": 0.0288,
+    "max": 0.034,
+    "ci95_of_median": [
+     0.0296,
+     0.0328
+    ]
+   },
+   "job_cold_us": {
+    "median": 2.55,
+    "mean": 2.5783,
+    "min": 2.5175,
+    "max": 2.7425,
+    "ci95_of_median": [
+     2.53,
+     2.655
+    ]
+   }
+  },
+  {
+   "workers": 2,
+   "create_us": {
+    "median": 412.2,
+    "mean": 396.6667,
+    "min": 295.65,
+    "max": 451.45,
+    "ci95_of_median": [
+     328.65,
+     449.15
+    ]
+   },
+   "destroy_us": {
+    "median": 170.5,
+    "mean": 173.9917,
+    "min": 154.5,
+    "max": 202.7,
+    "ci95_of_median": [
+     159.0,
+     192.475
+    ]
+   },
+   "job_hot_us": {
+    "median": 0.5692,
+    "mean": 0.5672,
+    "min": 0.5229,
+    "max": 0.6159,
+    "ci95_of_median": [
+     0.5249,
+     0.6076
+    ]
+   },
+   "job_cold_us": {
+    "median": 169.8187,
+    "mean": 173.7121,
+    "min": 144.325,
+    "max": 219.705,
+    "ci95_of_median": [
+     150.0437,
+     201.2738
+    ]
+   }
+  },
+  {
+   "workers": 4,
+   "create_us": {
+    "median": 723.1,
+    "mean": 734.1917,
+    "min": 653.75,
+    "max": 861.05,
+    "ci95_of_median": [
+     654.7,
+     824.775
+    ]
+   },
+   "destroy_us": {
+    "median": 288.5,
+    "mean": 287.875,
+    "min": 257.05,
+    "max": 321.25,
+    "ci95_of_median": [
+     266.35,
+     308.775
+    ]
+   },
+   "job_hot_us": {
+    "median": 1.6442,
+    "mean": 2.1714,
+    "min": 0.4323,
+    "max": 5.4729,
+    "ci95_of_median": [
+     0.7242,
+     4.1459
+    ]
+   },
+   "job_cold_us": {
+    "median": 295.4937,
+    "mean": 308.375,
+    "min": 279.48,
+    "max": 374.3525,
+    "ci95_of_median": [
+     280.765,
+     348.8662
+    ]
+   }
+  },
+  {
+   "workers": 6,
+   "create_us": {
+    "median": 971.875,
+    "mean": 994.625,
+    "min": 869.45,
+    "max": 1150.4,
+    "ci95_of_median": [
+     908.5,
+     1103.5
+    ]
+   },
+   "destroy_us": {
+    "median": 397.075,
+    "mean": 413.3,
+    "min": 387.95,
+    "max": 493.65,
+    "ci95_of_median": [
+     388.35,
+     454.475
+    ]
+   },
+   "job_hot_us": {
+    "median": 16.2239,
+    "mean": 14.2097,
+    "min": 1.9285,
+    "max": 24.4161,
+    "ci95_of_median": [
+     2.4577,
+     23.9474
+    ]
+   },
+   "job_cold_us": {
+    "median": 399.2563,
+    "mean": 399.9004,
+    "min": 374.0425,
+    "max": 428.8175,
+    "ci95_of_median": [
+     380.0038,
+     420.4412
+    ]
+   }
+  },
+  {
+   "workers": 8,
+   "create_us": {
+    "median": 1254.15,
+    "mean": 1235.8833,
+    "min": 1121.9,
+    "max": 1289.35,
+    "ci95_of_median": [
+     1165.775,
+     1287.725
+    ]
+   },
+   "destroy_us": {
+    "median": 507.35,
+    "mean": 511.4333,
+    "min": 455.1,
+    "max": 561.2,
+    "ci95_of_median": [
+     477.675,
+     549.275
+    ]
+   },
+   "job_hot_us": {
+    "median": 22.2739,
+    "mean": 19.9419,
+    "min": 2.0581,
+    "max": 31.5434,
+    "ci95_of_median": [
+     6.3415,
+     31.2104
+    ]
+   },
+   "job_cold_us": {
+    "median": 432.2775,
+    "mean": 430.7825,
+    "min": 404.23,
+    "max": 455.7375,
+    "ci95_of_median": [
+     405.2725,
+     454.7975
+    ]
+   }
+  },
+  {
+   "workers": 10,
+   "create_us": {
+    "median": 1488.1,
+    "mean": 1529.1083,
+    "min": 1434.75,
+    "max": 1672.35,
+    "ci95_of_median": [
+     1448.2,
+     1651.025
+    ]
+   },
+   "destroy_us": {
+    "median": 601.7,
+    "mean": 600.475,
+    "min": 555.45,
+    "max": 646.75,
+    "ci95_of_median": [
+     558.725,
+     641.0
+    ]
+   },
+   "job_hot_us": {
+    "median": 19.3065,
+    "mean": 22.5074,
+    "min": 5.9872,
+    "max": 44.9055,
+    "ci95_of_median": [
+     11.2534,
+     36.9623
+    ]
+   },
+   "job_cold_us": {
+    "median": 483.0525,
+    "mean": 478.3192,
+    "min": 422.68,
+    "max": 500.565,
+    "ci95_of_median": [
+     451.4812,
+     500.4238
+    ]
+   }
+  },
+  {
+   "workers": 12,
+   "create_us": {
+    "median": 1500.5,
+    "mean": 1533.6917,
+    "min": 1354.3,
+    "max": 1843.35,
+    "ci95_of_median": [
+     1379.95,
+     1720.625
+    ]
+   },
+   "destroy_us": {
+    "median": 674.35,
+    "mean": 689.4917,
+    "min": 637.2,
+    "max": 777.9,
+    "ci95_of_median": [
+     653.1,
+     741.025
+    ]
+   },
+   "job_hot_us": {
+    "median": 25.1602,
+    "mean": 27.4309,
+    "min": 6.5137,
+    "max": 57.4732,
+    "ci95_of_median": [
+     7.2389,
+     49.8936
+    ]
+   },
+   "job_cold_us": {
+    "median": 511.7913,
+    "mean": 508.5787,
+    "min": 470.835,
+    "max": 536.5675,
+    "ci95_of_median": [
+     478.0263,
+     535.9188
+    ]
+   }
+  }
+ ]
+}

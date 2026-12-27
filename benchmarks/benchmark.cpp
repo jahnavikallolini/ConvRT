@@ -169,9 +169,15 @@ int main(int argc, char** argv) {
     opts.im2col = cfg.im2col_kernel == "optimised" ? cr::Im2ColKernel::Optimised : cr::Im2ColKernel::Reference;
     opts.maxpool = cfg.maxpool_kernel == "optimised" ? cr::MaxPoolKernel::Optimised : cfg.maxpool_kernel == "avx2" ? cr::MaxPoolKernel::Avx2 : cr::MaxPoolKernel::Reference;
     opts.memory = cfg.memory == "planned" ? cr::MemoryStrategy::Planned : cr::MemoryStrategy::Separate;
+    opts.threads = cfg.threads;
+    opts.affinity.strategy = cfg.affinity == "pcores" ? convrt::platform::CoreAffinity::Performance : cfg.affinity == "ecores" ? convrt::platform::CoreAffinity::Efficiency :
+                             cfg.affinity == "mixed" ? convrt::platform::CoreAffinity::Mixed : cfg.affinity_mask != 0 ? convrt::platform::CoreAffinity::Explicit : convrt::platform::CoreAffinity::Default;
+    opts.affinity.mask = cfg.affinity_mask;
+    opts.schedule = cfg.schedule == "roundrobin" ? cr::Schedule::RoundRobin : cfg.schedule == "dynamic" ? cr::Schedule::Dynamic : cr::Schedule::Contiguous;
     if (cfg.tile_set) opts.tiles = cr::GemmTiles{cfg.tile_bm, cfg.tile_bn, cfg.tile_bk, cfg.tile_nr};
     std::printf("conv backend: %s | im2col kernel: %s | maxpool kernel: %s | gemm backend: %s", cfg.conv_backend.c_str(), cfg.im2col_kernel.c_str(), cfg.maxpool_kernel.c_str(), cfg.gemm_backend.c_str());
     if (opts.gemm != cr::GemmBackend::RowAxpy) std::printf(" (tiles bm=%u bn=%u bk=%u nr=%u)", opts.tiles.bm, opts.tiles.bn, opts.tiles.bk, opts.tiles.nr);
+    if (cfg.threads > 1 || cfg.affinity != "default") std::printf(" | threads: %u, affinity: %s, schedule: %s", cfg.threads, cfg.affinity.c_str(), cfg.schedule.c_str());
     std::printf("\n");
     std::printf("config: warmup %u, iterations %u, repetitions %u, profile iterations %u, seed %llu\n\n", cfg.warmup, cfg.iterations, cfg.repetitions,
                 cfg.profile_iterations, static_cast<unsigned long long>(cfg.seed));
@@ -396,6 +402,9 @@ int main(int argc, char** argv) {
         j.field("im2col_kernel", cfg.im2col_kernel);
         j.field("maxpool_kernel", cfg.maxpool_kernel);
         j.field("memory_strategy", cfg.memory);
+        j.field("threads", cfg.threads);
+        j.field("affinity", cfg.affinity);
+        j.field("schedule", cfg.schedule);
         if (opts.conv == cr::ConvBackend::FusedIm2ColGemm) {
             j.key("fused_panel");
             j.begin_object();

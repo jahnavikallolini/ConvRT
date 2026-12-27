@@ -2,7 +2,7 @@
 
 `convrt::runtime::Executor` runs a loaded ResNet-18 `Model` end to end with the Phase 3 scalar reference operators.
 It is deliberately simple: correctness first, no graph transformations or threading. Later phases added optional backends (`ExecutorOptions`) and, in
-Phase 13, optional memory planning; the defaults below are still those of Phase 4.
+Phase 13, optional memory planning, and in Phase 14 optional worker threads; the defaults below are still those of Phase 4.
 
 ## Interface
 
@@ -74,6 +74,8 @@ non-constant views are cleared, so no partially computed result can be read.
 * The output points into executor storage: valid until the next `run` on the same executor (which overwrites it) or its
   destruction. Copy it to keep it.
 * Not thread-safe; use one executor per thread (a `Model` may be shared).
+* With `ExecutorOptions::threads > 1` the executor owns a pool of worker threads, started in `create` and joined by the destructor. `run` still blocks until
+  the result is complete and creates no threads. Do not move or destroy an executor during its `run` ([PHASE14.md](PHASE14.md)).
 
 ## Testing
 
@@ -86,6 +88,6 @@ through a test-only `friend struct ExecutorInspector` defined in the test, not t
 * Fixed `[1,3,224,224]` FP32 NCHW; one input, one output.
 * By default intermediates are never reused: about 23 MB (22,986,656 bytes) of buffers (see `storage_bytes()`). `MemoryStrategy::Planned` needs 6,422,528
   bytes; intermediate tensors are then overwritten during a run and cannot be inspected afterwards.
-* Scalar, single-threaded kernels: slow, especially unoptimised builds.
+* By default scalar, single-threaded kernels: slow, especially unoptimised builds.
 * Unsupported-operator and missing-tensor construction errors exist in code but cannot be reached from a `Model` built by
   the loader, so they are not exercised by tests; the error-path tests corrupt the executor's declared shapes instead.

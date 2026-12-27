@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <new>
+#include <string>
 #include <variant>
 
 #include "runtime/cpu_features.h"
@@ -190,12 +191,22 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         return make_error(StatusCode::InvalidParameter, kOp, "unknown memory strategy");
     }
     memory_ = options.memory;
+    if (options.threads < 1 || options.threads > kMaxWorkers) {
+        return make_error(StatusCode::InvalidParameter, kOp, "threads=%u is outside [1, %u]", options.threads, kMaxWorkers);
+    }
+    if (options.threads > 1 && options.conv == ConvBackend::Direct) {
+        return make_error(StatusCode::InvalidParameter, kOp, "more than one thread needs the Im2Col or the fused convolution backend");
+    }
+    if (!schedule_is_known(options.schedule)) return make_error(StatusCode::InvalidParameter, kOp, "unknown schedule");
+    affinity_ = options.affinity.strategy;
+    schedule_ = options.schedule;
     gemm_ = options.gemm;
     tiles_ = options.tiles;
     if (gemm_ != GemmBackend::RowAxpy) {
         const Status ts = validate_tiles(tiles_);
         if (!ts.ok()) return ts;
     }
+    if (gemm_wants_fma(gemm_)) (void)fma_supported();  // the one-time CPU detection happens here and not in the first run() (it allocates in Debug builds)
     if (gemm_needs_avx2(gemm_)) {
         if (!avx2_supported()) return make_error(StatusCode::Unsupported, kOp, "the AVX2 GEMM backend needs a CPU and OS with AVX2 and YMM state support");
         if (tiles_.nr != 8 && tiles_.nr != 16) return make_error(StatusCode::InvalidParameter, kOp, "the AVX2 GEMM backend needs tile nr 8 or 16, got %u", tiles_.nr);
@@ -270,7 +281,7 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         if (nd.op == cm::OpType::Conv && (backend_ == ConvBackend::Im2Col || backend_ == ConvBackend::FusedIm2ColGemm)) {
             u64 floats = 0;
             st = backend_ == ConvBackend::FusedIm2ColGemm
-                     ? fused_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), panel_bn_, panel_bk_, floats)
+                     ? fused_parallel_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), panel_bn_, panel_bk_, options.threads, floats)
                      : im2col_workspace_floats(shapes_[nd.inputs[0]], shapes_[nd.inputs[1]], *attrs_of<cm::ConvAttrs>(nd), floats);
             if (!st.ok()) return in_node(st, nd);
             workspace_floats = std::max(workspace_floats, floats);
@@ -343,18 +354,49 @@ Status Executor::build(const cm::Model& m, const ExecutorOptions& options) {
         }
         packing_ns_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     }
+    const Status tp = create_pool(options);  // last: no thread is started for a configuration that fails above
+    if (!tp.ok()) return tp;
     storage_bytes_ = total_bytes;
     model_ = &m;
     return {};
 }
 
+Status Executor::create_pool(const ExecutorOptions& options) {
+    pool_.reset();
+    const bool pinned = options.affinity.strategy != platform::CoreAffinity::Default || options.affinity.mask != 0 || options.affinity.group != 0;
+    if (options.threads == 1 && !pinned) return {};
+    ThreadPoolOptions po;
+    po.workers = options.threads;
+    po.spin_us = options.spin_us;
+    if (pinned) {  // the topology is only queried when it is needed
+        std::string why;
+        const platform::AffinityError e = platform::select_processors(platform::detect_cpu_topology(), options.affinity, options.threads, po.pins, why);
+        if (e != platform::AffinityError::None) {
+            return make_error(e == platform::AffinityError::NotSupported ? StatusCode::Unsupported : StatusCode::InvalidParameter, kOp, "%s", why.c_str());
+        }
+    }
+    return ThreadPool::create(po, pool_);
+}
+
 // ------------------------------------------------------------------------------------ execution
 Status Executor::run(const TensorView& input, TensorView& output) noexcept {
+    if (pool_ == nullptr || pool_->caller_pin() == nullptr) return run_graph(input, output);
+    platform::ScopedThreadAffinity pin;  // restored on every return
+    unsigned long error = 0;
+    if (!pin.pin(*pool_->caller_pin(), error)) {
+        output = TensorView{};
+        return make_error(StatusCode::Unsupported, kOp, "the calling thread could not be pinned to its processor (Windows error %lu)", error);
+    }
+    return run_graph(input, output);
+}
+
+Status Executor::run_graph(const TensorView& input, TensorView& output) noexcept {
     output = TensorView{};
     if (profiling_) {  // also when the run is rejected below
         std::fill(node_ns_.begin(), node_ns_.end(), std::uint64_t{0});
         std::fill(node_im2col_ns_.begin(), node_im2col_ns_.end(), std::uint64_t{0});
         std::fill(node_gemm_ns_.begin(), node_gemm_ns_.end(), std::uint64_t{0});
+        if (pool_) pool_->reset_stats();
     }
     if (!valid()) return make_error(StatusCode::InvalidParameter, kOp, "executor is not initialised (use Executor::create)");
 
@@ -418,6 +460,7 @@ Status Executor::enable_profiling(bool on) noexcept {
         return make_error(StatusCode::OutOfMemory, kOp, "out of memory while allocating the profile");
     }
     profiling_ = on;
+    if (pool_) pool_->enable_stats(on);
     return {};
 }
 
@@ -477,6 +520,8 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
                 fsel.tiles = tiles_;
                 fsel.panel_bn = panel_bn_;
                 fsel.panel_bk = panel_bk_;
+                fsel.parallel.pool = pool_.get();
+                fsel.parallel.schedule = schedule_;
                 if (gemm_is_packed(gemm_)) {
                     u64 pf = 0;
                     const u64 cout = in[1].shape.dims[0];
@@ -499,6 +544,8 @@ Status Executor::execute_node(const cm::NodeInfo& nd) noexcept {
                 sel.backend = gemm_;
                 sel.tiles = tiles_;
                 sel.im2col = im2col_kernel_;
+                sel.parallel.pool = pool_.get();
+                sel.parallel.schedule = schedule_;
                 if (gemm_is_packed(gemm_)) {
                     u64 pf = 0;
                     const u64 cout = in[1].shape.dims[0];

@@ -12,8 +12,10 @@
 //   * The output view returned by run() points into executor-owned storage. It is valid until the next run() on the
 //     same Executor (which overwrites it) or until the Executor is destroyed, whichever comes first. A failed run
 //     returns an empty view (null data, rank 0).
-//   * An Executor is not thread-safe; use one per thread (they may share a Model).
+//   * An Executor is not thread-safe; use one per thread (they may share a Model). With ExecutorOptions::threads > 1 it owns a pool of worker threads,
+//     created in create() and joined by the destructor; run() creates no threads. Do not move or destroy an Executor while its run() is executing.
 #include <cstddef>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include "runtime/operators/conv_im2col.h"
 #include "runtime/operators/maxpool_kernels.h"
 #include "runtime/tensor.h"
+#include "runtime/thread_pool.h"
 
 namespace convrt::runtime {
 
@@ -55,6 +58,14 @@ struct ExecutorOptions {
     u32 panel_bk = 0;
     // Phase 13. Independent of every other option.
     MemoryStrategy memory = MemoryStrategy::Separate;
+    // Phase 14. threads counts the thread that calls run(); 1 (default) creates no thread and no pool. More than one needs the Im2Col or the fused convolution:
+    // only the convolutions' GEMM (and the fused panel generation) runs in parallel, every other operator stays on the calling thread. Any thread count and
+    // schedule gives the same bits as one thread. Requests this machine cannot satisfy make create() fail (InvalidParameter or Unsupported); nothing falls back
+    // silently. With an affinity other than Default, run() pins the calling thread for its duration and restores its affinity before it returns.
+    u32 threads = 1;
+    platform::AffinityRequest affinity;
+    Schedule schedule = Schedule::Contiguous;
+    u32 spin_us = kDefaultSpinMicroseconds;  // how long idle workers spin before they sleep (0: sleep at once)
 };
 
 struct ExecutorInspector;  // test-only access to internals (defined by tests, never by the library)
@@ -81,6 +92,9 @@ public:
             tiles_ = other.tiles_;
             im2col_kernel_ = other.im2col_kernel_;
             maxpool_kernel_ = other.maxpool_kernel_;
+            pool_ = std::move(other.pool_);
+            affinity_ = other.affinity_;
+            schedule_ = other.schedule_;
             panel_bn_ = other.panel_bn_;
             panel_bk_ = other.panel_bk_;
             packed_ = std::move(other.packed_);
@@ -105,6 +119,8 @@ public:
             other.tiles_ = GemmTiles{};
             other.im2col_kernel_ = Im2ColKernel::Reference;
             other.maxpool_kernel_ = MaxPoolKernel::Reference;
+            other.affinity_ = platform::CoreAffinity::Default;
+            other.schedule_ = Schedule::Contiguous;
             other.panel_bn_ = other.panel_bk_ = 0;
             other.packed_.clear();
             other.packed_offset_.clear();
@@ -147,6 +163,12 @@ public:
     // Phase 11: panel size of the fused convolution (0 for the other backends).
     u32 panel_bn() const noexcept { return panel_bn_; }
     u32 panel_bk() const noexcept { return panel_bk_; }
+    // Phase 14.
+    u32 threads() const noexcept { return pool_ ? pool_->workers() : 1; }
+    platform::CoreAffinity affinity() const noexcept { return affinity_; }
+    Schedule schedule() const noexcept { return schedule_; }
+    // The executor's pool (null when it has one thread and no affinity). While profiling is on it holds the worker statistics of the last run().
+    const ThreadPool* thread_pool() const noexcept { return pool_.get(); }
     // Phase 12: whether run() executes the FMA kernels: an FMA backend was selected and the CPU has FMA (otherwise that backend runs the non-FMA AVX2 kernel).
     bool fma_active() const noexcept;
     // Bytes of packed weight copies owned by the executor, padding included (0 unless gemm is a packed backend) and the time create() spent packing them.
@@ -178,6 +200,8 @@ private:
     friend struct ExecutorInspector;
 
     Status build(const model::Model& model, const ExecutorOptions& options);
+    Status create_pool(const ExecutorOptions& options);
+    Status run_graph(const TensorView& input, TensorView& output) noexcept;
     Status execute_node(const model::NodeInfo& node) noexcept;
     void drop_finished_views(const model::NodeInfo& node, std::size_t position) noexcept;
 
@@ -194,6 +218,9 @@ private:
     GemmTiles tiles_;
     Im2ColKernel im2col_kernel_ = Im2ColKernel::Reference;
     MaxPoolKernel maxpool_kernel_ = MaxPoolKernel::Reference;
+    std::unique_ptr<ThreadPool> pool_;          // Phase 14: owned; its address is stable under moves of the executor
+    platform::CoreAffinity affinity_ = platform::CoreAffinity::Default;
+    Schedule schedule_ = Schedule::Contiguous;
     u32 panel_bn_ = 0, panel_bk_ = 0;
     std::vector<float> packed_;                 // all packed Conv weight matrices, back to back (packed backends only)
     std::uint64_t packed_base_ = 0;             // Avx2Packed*: floats skipped so that packed_.data() + packed_base_ is 64-byte aligned (stable under moves)

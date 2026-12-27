@@ -31,17 +31,48 @@ Status gemm_bias_avx2(const float* b, u64 m, u64 k, const float* a, u64 p, const
 
 void avx2_accumulate_block(GemmBackend backend, bool use_fma, const float* w, u64 k, u64 k0, u64 kn, u64 m, const float* a, u64 lda, u64 np, float* y, u64 ldy,
                            const GemmTiles& t) noexcept {
+    avx2_accumulate_rows(backend, use_fma, w, k, k0, kn, m, 0, m, a, lda, np, y, ldy, t);
+}
+
+void avx2_accumulate_rows(GemmBackend backend, bool use_fma, const float* w, u64 k, u64 k0, u64 kn, u64 m, u64 r0, u64 r1, const float* a, u64 lda, u64 np, float* y, u64 ldy,
+                          const GemmTiles& t) noexcept {
+    const u64 n = r1 - r0;
+    y += r0 * ldy;
     const bool fma_kernel = use_fma && gemm_wants_fma(backend);
     if (gemm_is_packed_avx2(backend)) {
         const u64 bm = t.bm, rows = (m + bm - 1) / bm * bm;
-        const float* block = w + k0 * rows;  // block-major layout: every earlier block holds rows * bk floats
-        if (fma_kernel) fma::accumulate_packed(block, bm * kn, m, a, lda, kn, np, y, ldy, t.bm, t.nr);
-        else avx2::accumulate_packed(block, bm * kn, m, a, lda, kn, np, y, ldy, t.bm, t.nr);
+        const float* block = w + k0 * rows + r0 * kn;  // block-major layout: every earlier block holds rows * bk floats, every earlier row of this one kn
+        if (fma_kernel) fma::accumulate_packed(block, bm * kn, n, a, lda, kn, np, y, ldy, t.bm, t.nr);
+        else avx2::accumulate_packed(block, bm * kn, n, a, lda, kn, np, y, ldy, t.bm, t.nr);
     } else if (fma_kernel) {
-        fma::accumulate(w + k0, k, m, a, lda, kn, np, y, ldy, t.bm, t.nr);
+        fma::accumulate(w + r0 * k + k0, k, n, a, lda, kn, np, y, ldy, t.bm, t.nr);
     } else {
-        avx2::gemm_panel_accumulate(w + k0, k, m, a, kn, np, y, ldy, t.bm, t.nr);
+        avx2::gemm_panel_accumulate(w + r0 * k + k0, k, n, a, kn, np, y, ldy, t.bm, t.nr);
     }
+}
+
+namespace {
+// The loop nest of the Phase 12 variants for the output rows [r0, r1).
+void variant_nest(GemmBackend backend, bool use_fma, const float* w, u64 m, u64 r0, u64 r1, u64 k, const float* a, u64 p, const float* bias, float* y, const GemmTiles& tiles) noexcept {
+    const u64 bn = tiles.bn, bk = tiles.bk;
+    for (u64 p0 = 0; p0 < p; p0 += bn) {
+        const u64 np = std::min(bn, p - p0);
+        for (u64 i = r0; i < r1; ++i) std::fill(y + i * p + p0, y + i * p + p0 + np, 0.0f);
+        for (u64 k0 = 0; k0 < k; k0 += bk) {
+            avx2_accumulate_rows(backend, use_fma, w, k, k0, std::min(bk, k - k0), m, r0, r1, a + k0 * p + p0, p, np, y + p0, p, tiles);
+        }
+        for (u64 i = r0; i < r1; ++i) {
+            float* yr = y + i * p + p0;
+            const float bi = bias[i];
+            for (u64 j = 0; j < np; ++j) yr[j] += bi;
+        }
+    }
+}
+}  // namespace
+
+void gemm_bias_avx2_packed_rows(GemmBackend backend, const float* packed, u64 m, u64 r0, u64 r1, u64 k, const float* a, u64 p, const float* bias, float* y,
+                                const GemmTiles& tiles) noexcept {
+    variant_nest(backend, fma_supported(), packed, m, r0, r1, k, a, p, bias, y, tiles);
 }
 
 Status gemm_bias_avx2_variant(GemmBackend backend, const float* w, u64 w_count, u64 m, u64 k, const float* a, u64 p, const float* bias, float* y, const GemmTiles& tiles) noexcept {
@@ -71,19 +102,7 @@ Status gemm_bias_avx2_variant(GemmBackend backend, const float* w, u64 w_count, 
         avx2::gemm_bias(w, m, k, a, p, bias, y, tiles.bm, tiles.bn, tiles.bk, tiles.nr);
         return {};
     }
-    const u64 bn = tiles.bn, bk = tiles.bk;
-    for (u64 p0 = 0; p0 < p; p0 += bn) {
-        const u64 np = std::min(bn, p - p0);
-        for (u64 i = 0; i < m; ++i) std::fill(y + i * p + p0, y + i * p + p0 + np, 0.0f);
-        for (u64 k0 = 0; k0 < k; k0 += bk) {
-            avx2_accumulate_block(backend, use_fma, w, k, k0, std::min(bk, k - k0), m, a + k0 * p + p0, p, np, y + p0, p, tiles);
-        }
-        for (u64 i = 0; i < m; ++i) {
-            float* yr = y + i * p + p0;
-            const float bi = bias[i];
-            for (u64 j = 0; j < np; ++j) yr[j] += bi;
-        }
-    }
+    variant_nest(backend, use_fma, w, m, 0, m, k, a, p, bias, y, tiles);
     return {};
 }
 

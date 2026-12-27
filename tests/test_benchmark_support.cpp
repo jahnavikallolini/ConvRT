@@ -154,6 +154,19 @@ static void test_config() {
     CHECK(parse({"--maxpool", "optimised"}, c, e) && c.maxpool_kernel == "optimised");  // independent of the convolution backend
     CHECK(parse({"--conv", "im2col", "--gemm", "avx2", "--maxpool", "avx2"}, c, e) && c.maxpool_kernel == "avx2");
     CHECK(!parse({"--maxpool", "turbo"}, c, e) && !parse({"--maxpool"}, c, e));
+    // Phase 14: threads, affinity, schedule
+    {
+        Config t;
+        CHECK(parse({}, t, e) && t.threads == 1 && t.affinity == "default" && t.affinity_mask == 0 && t.schedule == "static");
+        CHECK(parse({"--conv", "fused", "--gemm", "avx2", "--threads", "8", "--affinity", "mixed", "--schedule", "roundrobin"}, t, e) && t.threads == 8 && t.affinity == "mixed" && t.schedule == "roundrobin");
+        CHECK(parse({"--conv", "im2col", "--threads", "64", "--affinity", "pcores", "--schedule", "dynamic"}, t, e) && t.threads == 64);
+        CHECK(parse({"--affinity", "mask:0x40"}, t, e) && t.affinity_mask == 0x40 && t.threads == 1);
+        CHECK(parse({"--affinity", "mask:12"}, t, e) && t.affinity_mask == 12 && parse({"--affinity", "mask:12", "--affinity", "ecores"}, t, e) && t.affinity_mask == 0);
+        CHECK(!parse({"--threads", "2"}, t, e) && e.find("--conv im2col") != std::string::npos);  // the direct convolution is single-threaded
+        for (const char* bad : {"0", "65", "-1", "x", ""}) CHECK(!parse({"--conv", "im2col", "--threads", bad}, t, e));
+        for (const char* bad : {"p", "", "mask:", "mask:0", "mask:zz", "mask:-1", "mask:3x", "mask:0x1ffffffffffffffff"}) CHECK(!parse({"--affinity", bad}, t, e));
+        CHECK(!parse({"--schedule", "guided"}, t, e) && !parse({"--threads"}, t, e));
+    }
     // Phase 13: memory strategy
     CHECK(c.memory == "separate" && !c.print_memory_plan);
     CHECK(parse({"--memory", "planned"}, c, e) && c.memory == "planned" && !c.print_memory_plan);

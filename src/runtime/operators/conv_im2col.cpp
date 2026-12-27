@@ -6,6 +6,7 @@
 #include "runtime/operators/conv_common.h"
 #include "runtime/cpu_features.h"
 #include "runtime/operators/gemm_avx2_dispatch.h"
+#include "runtime/operators/gemm_parallel.h"
 #include "runtime/operators/window.h"
 
 namespace convrt::runtime {
@@ -265,6 +266,7 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
     using Clock = std::chrono::steady_clock;
     if (gemm.im2col != Im2ColKernel::Reference && gemm.im2col != Im2ColKernel::Optimised) return make_error(StatusCode::InvalidParameter, kOp, "unknown im2col kernel");
     const bool fast = gemm.im2col == Im2ColKernel::Optimised;
+    if (!schedule_is_known(gemm.parallel.schedule)) return make_error(StatusCode::InvalidParameter, kOp, "unknown schedule");
     ConvPhaseTimes* const times = gemm.times;
     if (times != nullptr) *times = ConvPhaseTimes{};
     for (u32 n = 0; n < x.shape.dims[0]; ++n) {
@@ -274,7 +276,9 @@ Status conv_im2col(const TensorView& x, const TensorView& w, const TensorView& b
         if (!st.ok()) return st;
         float* yn = y.data + u64{n} * cout * P;
         if (times != nullptr) t1 = Clock::now();
-        switch (gemm.backend) {
+        if (gemm.parallel.workers() > 1) {
+            st = gemm_bias_parallel(gemm.parallel, gemm.backend, packed ? gemm.packed : w.data, packed ? gemm.packed_count : w.count, cout, K, workspace, P, bias.data, yn, gemm.tiles);
+        } else switch (gemm.backend) {
             case GemmBackend::Blocked: st = gemm_bias_blocked(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             case GemmBackend::Avx2Blocked: st = gemm_bias_avx2(w.data, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;
             case GemmBackend::Avx2Fma: st = gemm_bias_avx2_variant(gemm.backend, w.data, w.count, cout, K, workspace, P, bias.data, yn, gemm.tiles); break;

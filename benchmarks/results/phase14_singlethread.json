@@ -1,0 +1,152 @@
+{
+ "schema": "convrt-phase14-singlethread-1",
+ "affinity_mask": 1,
+ "processes_per_build": 12,
+ "windows_power_mode_on_ac": "best power efficiency",
+ "machine_state_before_each_process": [
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 1.5
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.9
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.0
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 2.6
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 5.0
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.7
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 5.9
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 8.8
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.3
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 5.5
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.6
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 1.5
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.5
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.4
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.9
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.5
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 5.8
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.6
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.7
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.5
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.4
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.3
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.8
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 9.0
+  }
+ ],
+ "method": "ratio = current build / previous commit, medians of neighbouring processes; bootstrap 95% CI over the pairs",
+ "stacks": {
+  "im2col avx2": {
+   "previous_commit_ms": 73.607,
+   "current_ms": 73.436,
+   "ratio": 0.9991,
+   "ci95": [
+    0.9944,
+    1.0228
+   ]
+  },
+  "im2col fma": {
+   "previous_commit_ms": 41.874,
+   "current_ms": 42.021,
+   "ratio": 0.9999,
+   "ci95": [
+    0.9963,
+    1.0349
+   ]
+  },
+  "im2col packedfma": {
+   "previous_commit_ms": 42.24,
+   "current_ms": 42.521,
+   "ratio": 1.0046,
+   "ci95": [
+    0.9854,
+    1.0098
+   ]
+  },
+  "fused avx2": {
+   "previous_commit_ms": 61.885,
+   "current_ms": 62.415,
+   "ratio": 1.007,
+   "ci95": [
+    0.9954,
+    1.0282
+   ]
+  },
+  "fused fma": {
+   "previous_commit_ms": 40.208,
+   "current_ms": 40.481,
+   "ratio": 1.004,
+   "ci95": [
+    0.9979,
+    1.0184
+   ]
+  }
+ }
+}

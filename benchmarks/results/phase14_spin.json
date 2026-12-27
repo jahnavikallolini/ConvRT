@@ -1,0 +1,752 @@
+{
+ "schema": "convrt-phase14-threads-1",
+ "experiment": "spin",
+ "processes": 10,
+ "rounds_per_process": 8,
+ "cpu": "12th Gen Intel(R) Core(TM) i7-1255U",
+ "topology": "Logical processors: 12 on 10 physical cores, 1 processor group(s), 1 NUMA node(s)\nEfficiency classes: 2 (hybrid; the highest class is used as performance cores)\n  class 1: 2 cores, 4 logical processors\n  class 0: 8 cores, 8 logical processors\ngroup  cpu  core  smt  class  numa  allowed\n    0    0     0    0      1     0  yes\n    0    1     0    1      1     0  yes\n    0    2     1    0      1     0  yes\n    0    3     1    1      1     0  yes\n    0    4     2    0      0     0  yes\n    0    5     3    0      0     0  yes\n    0    6     4    0      0     0  yes\n    0    7     5    0      0     0  yes\n    0    8     6    0      0     0  yes\n    0    9     7    0      0     0  yes\n    0   10     8    0      0     0  yes\n    0   11     9    0      0     0  yes\n",
+ "windows_power_mode_on_ac": "best power efficiency",
+ "method": "configurations interleaved in every process; value of a process = median of its rounds; statistics and bootstrap 95% CI over processes; ratios paired within a process",
+ "machine_state_before_each_process": [
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 5.2,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.1,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 0.7,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 0.8,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 1.6,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 2.1,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 5.8,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.4,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 3.6,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.1,
+   "on_ac_power_after": true
+  }
+ ],
+ "baseline": "fused_avx2fma_10_mixed_dynamic_separate_100",
+ "nodes": [
+  "Conv",
+  "Relu",
+  "MaxPool",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Conv",
+  "Add",
+  "Relu",
+  "Conv",
+  "Relu",
+  "Conv",
+  "Add",
+  "Relu",
+  "ReduceMean",
+  "Reshape",
+  "Gemm"
+ ],
+ "configs": [
+  {
+   "name": "fused_avx2fma_10_mixed_dynamic_separate_0",
+   "stack": "fused_avx2fma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 0,
+   "unit": "ms",
+   "value": {
+    "median": 27.065,
+    "mean": 24.3689,
+    "min": 16.3873,
+    "max": 28.5647,
+    "ci95_of_median": [
+     17.7049,
+     28.0971
+    ]
+   },
+   "per_process": [
+    17.7049,
+    16.8602,
+    16.3873,
+    27.8847,
+    28.5647,
+    25.9635,
+    27.7911,
+    27.8751,
+    26.339,
+    28.3191
+   ],
+   "speedup_baseline": "fused_avx2fma_10_mixed_dynamic_separate_100",
+   "speedup": {
+    "median": 0.9824,
+    "ci95": [
+     0.9551,
+     1.0191
+    ]
+   },
+   "efficiency": 0.0982,
+   "p95_ms_of_all_rounds": 38.0216,
+   "throughput_inferences_per_second": 36.948,
+   "checksum": "0b63cf01d6265824",
+   "create_ms": {
+    "median": 10.0599,
+    "mean": 10.0368,
+    "min": 6.0901,
+    "max": 14.8198,
+    "ci95_of_median": [
+     9.0577,
+     10.7412
+    ]
+   },
+   "first_run_ms": {
+    "median": 42.9132,
+    "mean": 47.7949,
+    "min": 34.5944,
+    "max": 82.8069,
+    "ci95_of_median": [
+     41.436,
+     49.7689
+    ]
+   },
+   "workspace_bytes": 1311360,
+   "intermediate_storage_bytes": 22986656,
+   "packed_weight_bytes": 0,
+   "profile": {
+    "node_median_ms": [
+     1.4013,
+     0.5392,
+     5.568,
+     1.4393,
+     0.1275,
+     1.1819,
+     0.1819,
+     0.1308,
+     1.2199,
+     0.13,
+     1.1765,
+     0.1813,
+     0.1311,
+     0.6198,
+     0.0636,
+     1.1031,
+     0.1348,
+     0.0909,
+     0.0653,
+     1.0943,
+     0.0646,
+     1.0543,
+     0.0906,
+     0.0657,
+     0.6429,
+     0.033,
+     1.1327,
+     0.1306,
+     0.0455,
+     0.0319,
+     1.0876,
+     0.0324,
+     1.0948,
+     0.0459,
+     0.032,
+     0.6461,
+     0.0164,
+     1.3063,
+     0.143,
+     0.0237,
+     0.0159,
+     1.2756,
+     0.0162,
+     1.3706,
+     0.0249,
+     0.0163,
+     0.0084,
+     0.0009,
+     0.3697
+    ],
+    "worker_busy_median_ms": [
+     16.7835,
+     16.4053,
+     17.7745,
+     17.9389,
+     18.0267,
+     17.8801,
+     17.7576,
+     17.909,
+     17.8697,
+     17.9845
+    ],
+    "worker_barrier_median_ms": [
+     1.597,
+     1.5213,
+     0.8414,
+     0.8841,
+     0.8935,
+     0.8771,
+     0.8014,
+     0.7946,
+     0.8497,
+     0.8452
+    ],
+    "worker_wake_median_ms": [
+     0.4264,
+     0.8162,
+     0.7616,
+     0.7557,
+     0.7203,
+     0.7293,
+     0.7427,
+     0.7389,
+     0.6809,
+     0.6845
+    ],
+    "total_ms": 28.9136,
+    "parallel_region_ms": 20.4813,
+    "pool_jobs": 20
+   }
+  },
+  {
+   "name": "fused_avx2fma_10_mixed_dynamic_separate_20",
+   "stack": "fused_avx2fma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 20,
+   "unit": "ms",
+   "value": {
+    "median": 26.8872,
+    "mean": 24.5461,
+    "min": 16.6287,
+    "max": 31.1161,
+    "ci95_of_median": [
+     16.8338,
+     28.3168
+    ]
+   },
+   "per_process": [
+    16.6975,
+    16.8338,
+    16.6287,
+    28.6699,
+    26.9494,
+    25.6649,
+    28.3168,
+    26.8251,
+    31.1161,
+    27.7593
+   ],
+   "speedup_baseline": "fused_avx2fma_10_mixed_dynamic_separate_100",
+   "speedup": {
+    "median": 0.9996,
+    "ci95": [
+     0.9289,
+     1.0288
+    ]
+   },
+   "efficiency": 0.1,
+   "p95_ms_of_all_rounds": 53.7169,
+   "throughput_inferences_per_second": 37.1924,
+   "checksum": "0b63cf01d6265824",
+   "create_ms": {
+    "median": 9.532,
+    "mean": 9.1101,
+    "min": 6.2054,
+    "max": 13.5291,
+    "ci95_of_median": [
+     7.105,
+     10.2964
+    ]
+   },
+   "first_run_ms": {
+    "median": 42.8864,
+    "mean": 42.4384,
+    "min": 16.5957,
+    "max": 62.2532,
+    "ci95_of_median": [
+     35.9144,
+     49.6827
+    ]
+   },
+   "workspace_bytes": 1311360,
+   "intermediate_storage_bytes": 22986656,
+   "packed_weight_bytes": 0,
+   "profile": {
+    "node_median_ms": [
+     1.3426,
+     0.5476,
+     5.501,
+     1.3866,
+     0.1284,
+     1.1502,
+     0.183,
+     0.1304,
+     1.2467,
+     0.1288,
+     1.1719,
+     0.1802,
+     0.1299,
+     0.6206,
+     0.0659,
+     1.2475,
+     0.1423,
+     0.0917,
+     0.0656,
+     1.1016,
+     0.0645,
+     1.0362,
+     0.0905,
+     0.0651,
+     0.5864,
+     0.0325,
+     1.0615,
+     0.076,
+     0.0457,
+     0.0322,
+     1.0865,
+     0.0319,
+     1.0885,
+     0.0456,
+     0.032,
+     0.6375,
+     0.0165,
+     1.3667,
+     0.0775,
+     0.0241,
+     0.0165,
+     1.3127,
+     0.0163,
+     1.3482,
+     0.0244,
+     0.0162,
+     0.0083,
+     0.0012,
+     0.3701
+    ],
+    "worker_busy_median_ms": [
+     16.8687,
+     16.5896,
+     17.9019,
+     17.8709,
+     17.63,
+     17.8899,
+     18.0769,
+     17.6648,
+     17.5709,
+     17.965
+    ],
+    "worker_barrier_median_ms": [
+     1.6984,
+     1.713,
+     1.049,
+     0.9944,
+     1.0406,
+     0.9326,
+     0.9097,
+     0.9544,
+     0.9685,
+     0.9607
+    ],
+    "worker_wake_median_ms": [
+     0.3677,
+     0.7253,
+     0.6228,
+     0.6238,
+     0.6465,
+     0.6425,
+     0.6572,
+     0.655,
+     0.6181,
+     0.6283
+    ],
+    "total_ms": 29.4065,
+    "parallel_region_ms": 20.5083,
+    "pool_jobs": 20
+   }
+  },
+  {
+   "name": "fused_avx2fma_10_mixed_dynamic_separate_100",
+   "stack": "fused_avx2fma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 26.5461,
+    "mean": 23.9311,
+    "min": 16.6781,
+    "max": 27.5966,
+    "ci95_of_median": [
+     17.7133,
+     27.3067
+    ]
+   },
+   "per_process": [
+    17.0175,
+    16.6781,
+    17.7133,
+    26.632,
+    27.1767,
+    26.4601,
+    27.1133,
+    27.5966,
+    27.5001,
+    25.423
+   ],
+   "speedup_baseline": "fused_avx2fma_10_mixed_dynamic_separate_100",
+   "speedup": {
+    "median": 1.0,
+    "ci95": [
+     1.0,
+     1.0
+    ]
+   },
+   "efficiency": 0.1,
+   "p95_ms_of_all_rounds": 35.8716,
+   "throughput_inferences_per_second": 37.6703,
+   "checksum": "0b63cf01d6265824",
+   "create_ms": {
+    "median": 8.138,
+    "mean": 9.3439,
+    "min": 5.814,
+    "max": 13.5278,
+    "ci95_of_median": [
+     7.0797,
+     12.4797
+    ]
+   },
+   "first_run_ms": {
+    "median": 42.0582,
+    "mean": 42.0075,
+    "min": 33.2246,
+    "max": 49.6699,
+    "ci95_of_median": [
+     38.1503,
+     46.73
+    ]
+   },
+   "workspace_bytes": 1311360,
+   "intermediate_storage_bytes": 22986656,
+   "packed_weight_bytes": 0,
+   "profile": {
+    "node_median_ms": [
+     1.2788,
+     0.5367,
+     5.5838,
+     1.4636,
+     0.1283,
+     1.2176,
+     0.1822,
+     0.1293,
+     1.249,
+     0.1267,
+     1.2147,
+     0.1794,
+     0.1294,
+     0.5852,
+     0.0643,
+     1.0722,
+     0.1486,
+     0.0912,
+     0.0647,
+     1.0998,
+     0.0641,
+     1.0732,
+     0.091,
+     0.0655,
+     0.5739,
+     0.0324,
+     1.1835,
+     0.0917,
+     0.0454,
+     0.0319,
+     1.2108,
+     0.0319,
+     1.1614,
+     0.0459,
+     0.0321,
+     0.6489,
+     0.0166,
+     1.2985,
+     0.0788,
+     0.0232,
+     0.016,
+     1.2749,
+     0.0164,
+     1.2886,
+     0.0241,
+     0.0159,
+     0.008,
+     0.0008,
+     0.3708
+    ],
+    "worker_busy_median_ms": [
+     17.0773,
+     16.7502,
+     18.0404,
+     18.1634,
+     18.0237,
+     18.228,
+     18.2685,
+     18.0967,
+     18.3423,
+     18.138
+    ],
+    "worker_barrier_median_ms": [
+     2.1317,
+     2.3363,
+     1.3177,
+     1.1574,
+     1.2785,
+     1.2963,
+     1.2613,
+     1.2036,
+     1.3628,
+     1.3232
+    ],
+    "worker_wake_median_ms": [
+     0.2473,
+     0.4461,
+     0.3512,
+     0.3705,
+     0.3767,
+     0.3684,
+     0.3606,
+     0.3756,
+     0.3458,
+     0.3837
+    ],
+    "total_ms": 29.2555,
+    "parallel_region_ms": 21.0895,
+    "pool_jobs": 20
+   }
+  },
+  {
+   "name": "fused_avx2fma_10_mixed_dynamic_separate_1000",
+   "stack": "fused_avx2fma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 1000,
+   "unit": "ms",
+   "value": {
+    "median": 27.0749,
+    "mean": 24.5957,
+    "min": 16.2672,
+    "max": 29.5172,
+    "ci95_of_median": [
+     17.3595,
+     28.1721
+    ]
+   },
+   "per_process": [
+    17.3595,
+    16.2672,
+    17.1133,
+    29.1855,
+    26.9911,
+    27.6743,
+    28.0814,
+    29.5172,
+    27.1587,
+    26.6085
+   ],
+   "speedup_baseline": "fused_avx2fma_10_mixed_dynamic_separate_100",
+   "speedup": {
+    "median": 0.9729,
+    "ci95": [
+     0.9455,
+     1.0126
+    ]
+   },
+   "efficiency": 0.0973,
+   "p95_ms_of_all_rounds": 48.2234,
+   "throughput_inferences_per_second": 36.9346,
+   "checksum": "0b63cf01d6265824",
+   "create_ms": {
+    "median": 11.8895,
+    "mean": 11.4346,
+    "min": 6.9399,
+    "max": 13.7077,
+    "ci95_of_median": [
+     9.8151,
+     13.4933
+    ]
+   },
+   "first_run_ms": {
+    "median": 44.7792,
+    "mean": 49.4552,
+    "min": 24.4569,
+    "max": 93.2839,
+    "ci95_of_median": [
+     41.5202,
+     54.751
+    ]
+   },
+   "workspace_bytes": 1311360,
+   "intermediate_storage_bytes": 22986656,
+   "packed_weight_bytes": 0,
+   "profile": {
+    "node_median_ms": [
+     1.2775,
+     0.5136,
+     5.3394,
+     1.4506,
+     0.129,
+     1.2113,
+     0.1777,
+     0.1303,
+     1.0999,
+     0.128,
+     1.1648,
+     0.1788,
+     0.13,
+     0.6063,
+     0.0646,
+     1.0721,
+     0.1032,
+     0.0919,
+     0.0645,
+     1.1597,
+     0.0639,
+     1.1312,
+     0.09,
+     0.0651,
+     0.5746,
+     0.0319,
+     1.0957,
+     0.0748,
+     0.0455,
+     0.0316,
+     1.0959,
+     0.0326,
+     1.1732,
+     0.0457,
+     0.032,
+     0.6438,
+     0.0162,
+     1.4413,
+     0.0798,
+     0.0239,
+     0.0165,
+     1.384,
+     0.0168,
+     1.3099,
+     0.0243,
+     0.0163,
+     0.0083,
+     0.0009,
+     0.3689
+    ],
+    "worker_busy_median_ms": [
+     16.6026,
+     16.4733,
+     18.0061,
+     18.023,
+     18.0937,
+     18.0566,
+     18.2918,
+     18.1426,
+     18.1391,
+     18.3394
+    ],
+    "worker_barrier_median_ms": [
+     1.8643,
+     1.9824,
+     0.9495,
+     1.0268,
+     1.0646,
+     1.1177,
+     1.0175,
+     1.0216,
+     1.0471,
+     1.0718
+    ],
+    "worker_wake_median_ms": [
+     0.0488,
+     0.1011,
+     0.103,
+     0.0896,
+     0.0931,
+     0.0891,
+     0.0809,
+     0.0777,
+     0.0781,
+     0.0842
+    ],
+    "total_ms": 28.6763,
+    "parallel_region_ms": 20.5797,
+    "pool_jobs": 20
+   }
+  }
+ ]
+}

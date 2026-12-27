@@ -1,0 +1,1226 @@
+{
+ "schema": "convrt-phase14-threads-1",
+ "experiment": "gemm",
+ "processes": 8,
+ "rounds_per_process": 6,
+ "cpu": "12th Gen Intel(R) Core(TM) i7-1255U",
+ "topology": "Logical processors: 12 on 10 physical cores, 1 processor group(s), 1 NUMA node(s)\nEfficiency classes: 2 (hybrid; the highest class is used as performance cores)\n  class 1: 2 cores, 4 logical processors\n  class 0: 8 cores, 8 logical processors\ngroup  cpu  core  smt  class  numa  allowed\n    0    0     0    0      1     0  yes\n    0    1     0    1      1     0  yes\n    0    2     1    0      1     0  yes\n    0    3     1    1      1     0  yes\n    0    4     2    0      0     0  yes\n    0    5     3    0      0     0  yes\n    0    6     4    0      0     0  yes\n    0    7     5    0      0     0  yes\n    0    8     6    0      0     0  yes\n    0    9     7    0      0     0  yes\n    0   10     8    0      0     0  yes\n    0   11     9    0      0     0  yes\n",
+ "windows_power_mode_on_ac": "best power efficiency",
+ "method": "configurations interleaved in every process; value of a process = median of its rounds; statistics and bootstrap 95% CI over processes; ratios paired within a process",
+ "machine_state_before_each_process": [
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 0.8,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.4,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 3.5,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 3.1,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 7.2,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 6.8,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.1,
+   "on_ac_power_after": true
+  },
+  {
+   "on_ac_power": true,
+   "background_cpu_percent": 4.3,
+   "on_ac_power_after": true
+  }
+ ],
+ "baseline": "im2col_avx2fma_1_pcores_static",
+ "shapes": [
+  {
+   "name": "stem",
+   "m": 64,
+   "k": 147,
+   "p": 12544,
+   "count": 1
+  },
+  {
+   "name": "layer1",
+   "m": 64,
+   "k": 576,
+   "p": 3136,
+   "count": 4
+  },
+  {
+   "name": "layer2.down",
+   "m": 128,
+   "k": 64,
+   "p": 784,
+   "count": 1
+  },
+  {
+   "name": "layer2.first",
+   "m": 128,
+   "k": 576,
+   "p": 784,
+   "count": 1
+  },
+  {
+   "name": "layer2",
+   "m": 128,
+   "k": 1152,
+   "p": 784,
+   "count": 3
+  },
+  {
+   "name": "layer3.down",
+   "m": 256,
+   "k": 128,
+   "p": 196,
+   "count": 1
+  },
+  {
+   "name": "layer3.first",
+   "m": 256,
+   "k": 1152,
+   "p": 196,
+   "count": 1
+  },
+  {
+   "name": "layer3",
+   "m": 256,
+   "k": 2304,
+   "p": 196,
+   "count": 3
+  },
+  {
+   "name": "layer4.down",
+   "m": 512,
+   "k": 256,
+   "p": 49,
+   "count": 1
+  },
+  {
+   "name": "layer4.first",
+   "m": 512,
+   "k": 2304,
+   "p": 49,
+   "count": 1
+  },
+  {
+   "name": "layer4",
+   "m": 512,
+   "k": 4608,
+   "p": 49,
+   "count": 3
+  }
+ ],
+ "configs": [
+  {
+   "name": "im2col_avx2_1_pcores_static",
+   "stack": "im2col_avx2",
+   "threads": 1,
+   "affinity": "pcores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 61.8595,
+    "mean": 60.82,
+    "min": 55.5481,
+    "max": 66.097,
+    "ci95_of_median": [
+     56.172,
+     63.7836
+    ]
+   },
+   "per_process": [
+    58.2486,
+    60.9025,
+    62.8165,
+    62.9918,
+    66.097,
+    56.172,
+    55.5481,
+    63.7836
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 1.0,
+    "ci95": [
+     1.0,
+     1.0
+    ]
+   },
+   "efficiency": 1.0,
+   "shape_median_ms": [
+    4.1108,
+    4.3282,
+    0.1624,
+    1.8272,
+    3.6578,
+    0.1782,
+    1.7206,
+    3.3472,
+    0.2012,
+    1.958,
+    3.9782
+   ]
+  },
+  {
+   "name": "im2col_avx2_1_ecores_static",
+   "stack": "im2col_avx2",
+   "threads": 1,
+   "affinity": "ecores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 145.0334,
+    "mean": 145.3269,
+    "min": 143.9159,
+    "max": 148.4367,
+    "ci95_of_median": [
+     144.1397,
+     146.0289
+    ]
+   },
+   "per_process": [
+    145.4727,
+    146.0289,
+    145.0038,
+    144.5545,
+    144.1397,
+    148.4367,
+    143.9159,
+    145.063
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 0.4251,
+    "ci95": [
+     0.3894,
+     0.4397
+    ]
+   },
+   "efficiency": 0.4251,
+   "shape_median_ms": [
+    9.4733,
+    8.9538,
+    0.4995,
+    4.2757,
+    8.5986,
+    0.5012,
+    4.3837,
+    8.8009,
+    0.5766,
+    5.1606,
+    10.3055
+   ]
+  },
+  {
+   "name": "im2col_avx2_2_pcores_static",
+   "stack": "im2col_avx2",
+   "threads": 2,
+   "affinity": "pcores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 35.0328,
+    "mean": 36.2625,
+    "min": 33.2888,
+    "max": 44.091,
+    "ci95_of_median": [
+     34.3097,
+     38.6275
+    ]
+   },
+   "per_process": [
+    33.2888,
+    34.3672,
+    35.3496,
+    34.3097,
+    34.7799,
+    38.6275,
+    44.091,
+    35.2857
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 1.7746,
+    "ci95": [
+     1.4542,
+     1.836
+    ]
+   },
+   "efficiency": 0.8873,
+   "shape_median_ms": [
+    2.4504,
+    2.3552,
+    0.0957,
+    1.0173,
+    2.0651,
+    0.1034,
+    0.9978,
+    2.0049,
+    0.1157,
+    1.1364,
+    2.3087
+   ]
+  },
+  {
+   "name": "im2col_avx2_4_mixed_static",
+   "stack": "im2col_avx2",
+   "threads": 4,
+   "affinity": "mixed",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 39.5501,
+    "mean": 39.5044,
+    "min": 38.0692,
+    "max": 40.6425,
+    "ci95_of_median": [
+     38.6077,
+     40.4992
+    ]
+   },
+   "per_process": [
+    39.252,
+    40.6425,
+    38.6077,
+    40.0617,
+    38.0692,
+    39.8482,
+    40.4992,
+    39.0551
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 1.5354,
+    "ci95": [
+     1.4468,
+     1.6332
+    ]
+   },
+   "efficiency": 0.3839,
+   "shape_median_ms": [
+    2.7933,
+    2.6151,
+    0.1184,
+    1.1372,
+    2.1435,
+    0.1309,
+    1.2769,
+    2.4231,
+    0.1437,
+    1.4234,
+    2.7117
+   ]
+  },
+  {
+   "name": "im2col_avx2_8_ecores_static",
+   "stack": "im2col_avx2",
+   "threads": 8,
+   "affinity": "ecores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 40.2534,
+    "mean": 36.3698,
+    "min": 22.2677,
+    "max": 50.5829,
+    "ci95_of_median": [
+     22.4093,
+     46.3439
+    ]
+   },
+   "per_process": [
+    22.4093,
+    44.1733,
+    22.5974,
+    42.105,
+    50.5829,
+    22.2677,
+    38.4019,
+    48.4209
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 1.4713,
+    "ci95": [
+     1.3173,
+     2.5993
+    ]
+   },
+   "efficiency": 0.1839,
+   "shape_median_ms": [
+    2.3195,
+    2.2599,
+    0.1364,
+    1.1668,
+    2.5054,
+    0.0856,
+    1.2622,
+    2.0458,
+    0.1039,
+    1.1744,
+    2.3294
+   ]
+  },
+  {
+   "name": "im2col_avx2_10_mixed_static",
+   "stack": "im2col_avx2",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 22.2185,
+    "mean": 23.3725,
+    "min": 16.8388,
+    "max": 32.2885,
+    "ci95_of_median": [
+     18.4617,
+     28.408
+    ]
+   },
+   "per_process": [
+    32.2885,
+    24.7295,
+    16.8388,
+    28.408,
+    28.0044,
+    18.5417,
+    19.7075,
+    18.4617
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 2.6407,
+    "ci95": [
+     2.2174,
+     3.4549
+    ]
+   },
+   "efficiency": 0.2641,
+   "shape_median_ms": [
+    1.3679,
+    0.9324,
+    0.0949,
+    0.6255,
+    1.2344,
+    0.1297,
+    0.7434,
+    1.4389,
+    0.2785,
+    0.8691,
+    1.4449
+   ]
+  },
+  {
+   "name": "im2col_avx2_10_mixed_dynamic",
+   "stack": "im2col_avx2",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 17.5306,
+    "mean": 19.6429,
+    "min": 16.1013,
+    "max": 36.8721,
+    "ci95_of_median": [
+     16.4992,
+     17.8051
+    ]
+   },
+   "per_process": [
+    17.8051,
+    17.5865,
+    17.2176,
+    36.8721,
+    17.4785,
+    16.1013,
+    16.4992,
+    17.5827
+   ],
+   "speedup_baseline": "im2col_avx2_1_pcores_static",
+   "speedup": {
+    "median": 3.4758,
+    "ci95": [
+     3.2715,
+     3.6484
+    ]
+   },
+   "efficiency": 0.3476,
+   "shape_median_ms": [
+    1.2353,
+    1.1708,
+    0.0551,
+    0.5452,
+    0.9903,
+    0.0557,
+    0.4687,
+    1.0002,
+    0.0623,
+    0.5591,
+    1.1703
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_1_pcores_static",
+   "stack": "im2col_avx2fma",
+   "threads": 1,
+   "affinity": "pcores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 32.1018,
+    "mean": 32.2071,
+    "min": 31.343,
+    "max": 33.5022,
+    "ci95_of_median": [
+     31.8026,
+     32.5312
+    ]
+   },
+   "per_process": [
+    32.3748,
+    31.9026,
+    31.8995,
+    33.5022,
+    32.3011,
+    31.343,
+    31.8026,
+    32.5312
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 1.0,
+    "ci95": [
+     1.0,
+     1.0
+    ]
+   },
+   "efficiency": 1.0,
+   "shape_median_ms": [
+    2.1042,
+    2.3258,
+    0.1063,
+    0.9102,
+    1.8136,
+    0.102,
+    0.8828,
+    1.7827,
+    0.1174,
+    1.081,
+    2.2021
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_1_ecores_static",
+   "stack": "im2col_avx2fma",
+   "threads": 1,
+   "affinity": "ecores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 82.9462,
+    "mean": 83.066,
+    "min": 82.4189,
+    "max": 83.9726,
+    "ci95_of_median": [
+     82.7642,
+     83.5357
+    ]
+   },
+   "per_process": [
+    83.9726,
+    82.8189,
+    83.0002,
+    83.1251,
+    83.5357,
+    82.8922,
+    82.7642,
+    82.4189
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 0.3854,
+    "ci95": [
+     0.3843,
+     0.3947
+    ]
+   },
+   "efficiency": 0.3854,
+   "shape_median_ms": [
+    5.2575,
+    4.9219,
+    0.3073,
+    2.3975,
+    4.8082,
+    0.3077,
+    2.5347,
+    5.0546,
+    0.3573,
+    3.145,
+    6.3303
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_2_pcores_static",
+   "stack": "im2col_avx2fma",
+   "threads": 2,
+   "affinity": "pcores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 17.9122,
+    "mean": 18.7748,
+    "min": 17.3514,
+    "max": 22.463,
+    "ci95_of_median": [
+     17.6017,
+     20.9912
+    ]
+   },
+   "per_process": [
+    22.463,
+    20.9912,
+    18.2726,
+    18.0427,
+    17.6017,
+    17.3514,
+    17.7816,
+    17.6941
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 1.7974,
+    "ci95": [
+     1.5198,
+     1.8385
+    ]
+   },
+   "efficiency": 0.8987,
+   "shape_median_ms": [
+    1.2818,
+    1.1624,
+    0.0607,
+    0.497,
+    0.9958,
+    0.0588,
+    0.5085,
+    1.0232,
+    0.0664,
+    0.6143,
+    1.262
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_4_mixed_static",
+   "stack": "im2col_avx2fma",
+   "threads": 4,
+   "affinity": "mixed",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 23.9337,
+    "mean": 23.9552,
+    "min": 22.6802,
+    "max": 24.8147,
+    "ci95_of_median": [
+     23.6786,
+     24.7035
+    ]
+   },
+   "per_process": [
+    24.1255,
+    24.8147,
+    23.9205,
+    23.7713,
+    24.7035,
+    22.6802,
+    23.6786,
+    23.9469
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 1.3425,
+    "ci95": [
+     1.3076,
+     1.382
+    ]
+   },
+   "efficiency": 0.3356,
+   "shape_median_ms": [
+    1.6713,
+    1.5615,
+    0.0748,
+    0.6279,
+    1.2627,
+    0.0835,
+    0.7626,
+    1.4526,
+    0.0898,
+    0.9631,
+    1.7074
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_8_ecores_static",
+   "stack": "im2col_avx2fma",
+   "threads": 8,
+   "affinity": "ecores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 25.3592,
+    "mean": 25.6708,
+    "min": 16.5332,
+    "max": 37.0048,
+    "ci95_of_median": [
+     16.5573,
+     35.5277
+    ]
+   },
+   "per_process": [
+    16.5332,
+    16.5573,
+    17.3939,
+    31.6313,
+    28.4829,
+    22.2355,
+    37.0048,
+    35.5277
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 1.2718,
+    "ci95": [
+     0.9157,
+     1.9268
+    ]
+   },
+   "efficiency": 0.159,
+   "shape_median_ms": [
+    1.3243,
+    1.2918,
+    0.1108,
+    0.5658,
+    1.248,
+    0.0672,
+    0.674,
+    1.574,
+    0.1142,
+    1.1679,
+    2.6902
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_10_mixed_static",
+   "stack": "im2col_avx2fma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 15.2163,
+    "mean": 14.9495,
+    "min": 12.7007,
+    "max": 15.5505,
+    "ci95_of_median": [
+     14.9878,
+     15.4545
+    ]
+   },
+   "per_process": [
+    12.7007,
+    15.3585,
+    15.0861,
+    14.9878,
+    15.4799,
+    15.3394,
+    15.5505,
+    15.0932
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 2.1006,
+    "ci95": [
+     2.0451,
+     2.2353
+    ]
+   },
+   "efficiency": 0.2101,
+   "shape_median_ms": [
+    0.9181,
+    0.7884,
+    0.1323,
+    0.4936,
+    0.8689,
+    0.1384,
+    0.4944,
+    0.9166,
+    0.2039,
+    0.6548,
+    1.1279
+   ]
+  },
+  {
+   "name": "im2col_avx2fma_10_mixed_dynamic",
+   "stack": "im2col_avx2fma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 12.5389,
+    "mean": 13.4055,
+    "min": 11.8643,
+    "max": 20.8831,
+    "ci95_of_median": [
+     12.0571,
+     12.6667
+    ]
+   },
+   "per_process": [
+    12.6667,
+    12.5504,
+    12.0571,
+    12.5339,
+    11.8643,
+    12.1449,
+    12.5439,
+    20.8831
+   ],
+   "speedup_baseline": "im2col_avx2fma_1_pcores_static",
+   "speedup": {
+    "median": 2.5683,
+    "ci95": [
+     2.5353,
+     2.6593
+    ]
+   },
+   "efficiency": 0.2568,
+   "shape_median_ms": [
+    0.9782,
+    0.9131,
+    0.0381,
+    0.4007,
+    0.7715,
+    0.0368,
+    0.2566,
+    0.6798,
+    0.0387,
+    0.3319,
+    0.6842
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_1_pcores_static",
+   "stack": "im2col_avx2packedfma",
+   "threads": 1,
+   "affinity": "pcores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 34.6058,
+    "mean": 37.3164,
+    "min": 32.5518,
+    "max": 46.694,
+    "ci95_of_median": [
+     32.8188,
+     43.3179
+    ]
+   },
+   "per_process": [
+    34.4221,
+    39.7258,
+    46.694,
+    34.7895,
+    34.2111,
+    32.8188,
+    32.5518,
+    43.3179
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 1.0,
+    "ci95": [
+     1.0,
+     1.0
+    ]
+   },
+   "efficiency": 1.0,
+   "shape_median_ms": [
+    2.2446,
+    2.4234,
+    0.1035,
+    0.9935,
+    1.9628,
+    0.0997,
+    0.9785,
+    1.9001,
+    0.1138,
+    1.1998,
+    2.4529
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_1_ecores_static",
+   "stack": "im2col_avx2packedfma",
+   "threads": 1,
+   "affinity": "ecores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 82.3223,
+    "mean": 83.1065,
+    "min": 81.571,
+    "max": 86.5743,
+    "ci95_of_median": [
+     81.6462,
+     84.4334
+    ]
+   },
+   "per_process": [
+    81.6462,
+    81.571,
+    82.0259,
+    84.4334,
+    86.5743,
+    83.957,
+    82.5178,
+    82.1268
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 0.4168,
+    "ci95": [
+     0.3945,
+     0.5275
+    ]
+   },
+   "efficiency": 0.4168,
+   "shape_median_ms": [
+    5.2847,
+    5.0303,
+    0.3048,
+    2.353,
+    4.7364,
+    0.3029,
+    2.4682,
+    4.9242,
+    0.3507,
+    3.0913,
+    6.2106
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_2_pcores_static",
+   "stack": "im2col_avx2packedfma",
+   "threads": 2,
+   "affinity": "pcores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 18.9538,
+    "mean": 18.9837,
+    "min": 18.5977,
+    "max": 19.4656,
+    "ci95_of_median": [
+     18.6499,
+     19.3114
+    ]
+   },
+   "per_process": [
+    18.6499,
+    18.5977,
+    18.8154,
+    19.0922,
+    19.3114,
+    19.4656,
+    19.2327,
+    18.7048
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 1.8339,
+    "ci95": [
+     1.6925,
+     2.3159
+    ]
+   },
+   "efficiency": 0.917,
+   "shape_median_ms": [
+    1.2767,
+    1.2043,
+    0.0592,
+    0.5362,
+    1.0728,
+    0.058,
+    0.5459,
+    1.0946,
+    0.0648,
+    0.6736,
+    1.3783
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_4_mixed_static",
+   "stack": "im2col_avx2packedfma",
+   "threads": 4,
+   "affinity": "mixed",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 23.2896,
+    "mean": 23.0035,
+    "min": 21.6221,
+    "max": 23.6064,
+    "ci95_of_median": [
+     22.0943,
+     23.4823
+    ]
+   },
+   "per_process": [
+    23.6064,
+    23.2096,
+    22.0943,
+    23.2284,
+    23.3507,
+    21.6221,
+    23.558,
+    23.358
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 1.5078,
+    "ci95": [
+     1.4582,
+     1.8545
+    ]
+   },
+   "efficiency": 0.3769,
+   "shape_median_ms": [
+    1.6326,
+    1.5064,
+    0.0722,
+    0.6138,
+    1.2304,
+    0.08,
+    0.7119,
+    1.4173,
+    0.0884,
+    0.9322,
+    1.6955
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_8_ecores_static",
+   "stack": "im2col_avx2packedfma",
+   "threads": 8,
+   "affinity": "ecores",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 20.5656,
+    "mean": 20.9138,
+    "min": 14.5736,
+    "max": 31.3008,
+    "ci95_of_median": [
+     14.8297,
+     24.1166
+    ]
+   },
+   "per_process": [
+    14.5736,
+    19.7965,
+    18.3884,
+    14.8297,
+    22.9703,
+    31.3008,
+    21.3346,
+    24.1166
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 1.9014,
+    "ci95": [
+     1.4894,
+     2.362
+    ]
+   },
+   "efficiency": 0.2377,
+   "shape_median_ms": [
+    1.4081,
+    1.2537,
+    0.1124,
+    0.5101,
+    1.1251,
+    0.0655,
+    0.5471,
+    1.1173,
+    0.0756,
+    0.6586,
+    1.288
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_10_mixed_static",
+   "stack": "im2col_avx2packedfma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "static",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 13.4285,
+    "mean": 15.6616,
+    "min": 11.4554,
+    "max": 27.9524,
+    "ci95_of_median": [
+     11.6747,
+     17.5155
+    ]
+   },
+   "per_process": [
+    13.3914,
+    13.2931,
+    11.4554,
+    13.4657,
+    11.6747,
+    27.9524,
+    16.5447,
+    17.5155
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 2.577,
+    "ci95": [
+     1.9675,
+     2.9885
+    ]
+   },
+   "efficiency": 0.2577,
+   "shape_median_ms": [
+    0.8459,
+    0.7142,
+    0.0899,
+    0.4138,
+    0.727,
+    0.0753,
+    0.4653,
+    0.8628,
+    0.146,
+    0.5543,
+    1.035
+   ]
+  },
+  {
+   "name": "im2col_avx2packedfma_10_mixed_dynamic",
+   "stack": "im2col_avx2packedfma",
+   "threads": 10,
+   "affinity": "mixed",
+   "schedule": "dynamic",
+   "memory": "separate",
+   "spin_us": 100,
+   "unit": "ms",
+   "value": {
+    "median": 12.3628,
+    "mean": 14.4949,
+    "min": 11.3031,
+    "max": 25.5214,
+    "ci95_of_median": [
+     11.7591,
+     18.0446
+    ]
+   },
+   "per_process": [
+    11.9152,
+    18.0446,
+    11.3031,
+    12.4512,
+    25.5214,
+    12.2744,
+    12.6898,
+    11.7591
+   ],
+   "speedup_baseline": "im2col_avx2packedfma_1_pcores_static",
+   "speedup": {
+    "median": 2.7339,
+    "ci95": [
+     2.2015,
+     3.6838
+    ]
+   },
+   "efficiency": 0.2734,
+   "shape_median_ms": [
+    0.949,
+    0.9005,
+    0.0367,
+    0.409,
+    0.7257,
+    0.0337,
+    0.2656,
+    0.7197,
+    0.0361,
+    0.3139,
+    0.8016
+   ]
+  }
+ ]
+}

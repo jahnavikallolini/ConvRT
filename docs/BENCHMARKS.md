@@ -77,7 +77,7 @@ it is not total process memory.
 The JSON report (`schema: convrt-benchmark-1`) records the timestamp, CPU brand string, logical and physical processor
 counts, compiler, build configuration, whether `NDEBUG` is defined, model path, size and SHA-256 (computed with Windows
 CNG), configuration, methodology text, startup timings, steady-state statistics, every repetition (with all latency samples),
-profiling results per operator and per node, memory, and the output checksum. The runtime is single-threaded; the logical
+profiling results per operator and per node, memory, and the output checksum. The runtime is single-threaded by default (`--threads`, Phase 14); the logical
 processor count is informational (this machine's cores are not equally performant: it is a hybrid CPU).
 
 Apart from timestamps, timings and memory readings, the report is deterministic for a given configuration (the same
